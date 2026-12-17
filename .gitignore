@@ -1,0 +1,27 @@
+# Build output
+target/
+frontend/dist/
+frontend/node_modules/
+frontend/.vite/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# IDE and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Logs and runtime files
+*.log
+logs/
+*.pid
+
+# Local screenshots / temporary artifacts
+.tmp/
+
