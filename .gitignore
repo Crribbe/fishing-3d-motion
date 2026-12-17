@@ -114,6 +114,12 @@ pnpm-debug.log*
 *.db
 *.dump
 
+# ---------- 外设 Demo 运行时产物（xyh） ----------
+# 录制会话数据（离线调参用，量大会膨胀仓库，不入库）
+recordings/
+# 阈值扫描生成的参数覆盖文件（调参结果如需固化，人工复制进 config.py）
+gesture/config.json
+
 # ---------- 说明 ----------
 # 图片 / 音频 / 视频 / 3D 模型 / pptx 等大体积素材不在此忽略，
 # 而是通过 .gitattributes 交给 Git LFS 托管（单文件 > 5MB 必须走 LFS）；

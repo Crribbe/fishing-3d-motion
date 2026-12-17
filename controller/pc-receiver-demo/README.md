@@ -143,6 +143,47 @@ python simulate_controller.py --duration 10
 python simulate_controller.py --url "wss://127.0.0.1:8443/ws?role=phone" --insecure --duration 10
 ```
 
+手势剧本（阶段二，验证动作识别用）：
+
+```bash
+python simulate_controller.py --script cast   # 抛竿：后摆 +250°/s → 前摆 −400°/s
+python simulate_controller.py --script lift   # 提竿：低竿位急拉
+python simulate_controller.py --script reel   # 收线：绕竿交替旋转 6 个半圈
+python simulate_controller.py --script walk   # 走路噪声（负向语料，应零误报）
+python simulate_controller.py --script mix    # 完整流程：抛 → 提 → 收 → 走
+```
+
+## 7. 姿态解算与动作识别（阶段二）
+
+- **自动校准**：手机连接后静置 ≥1s，PC 端自动估计重力参考与陀螺零偏；也可点手机页「校准」按钮（竖直握竿静止 3 秒）做手动校准
+- **姿态流 `pose`**（约 30 Hz）：PC 端互补滤波输出竿仰角 / 朝向 / 收线转速 / 累计转角，监视页有鱼竿示意图
+- **动作事件 `event`**：抛竿（β 双相摆动）、提竿（β 单相脉冲）、收线（γ 交替半圈），监视页有事件日志
+- **检测参数**：集中在 [gesture/config.py](gesture/config.py)，可被 `gesture/config.json` 覆盖
+- **游戏接口**：`ws://<PC>:8443/ws?role=game` 只接收 `status` / `pose` / `event`（给 wjj 的客户端）
+
+### 录制与离线调参
+
+```bash
+# 1. 带录制启动（每个手机连接生成 recordings/<时间戳>/session-<n>.csv + meta-<n>.json）
+python server.py --record
+
+# 2. 离线回放（与线上同一份检测代码）
+python -m gesture.replay recordings/<时间戳>/session-1.csv
+
+# 3. 与人工打点对齐评估（labels.csv 列：pc_t_ms,gesture,note）
+python -m gesture.evaluate recordings/<时间戳>/session-1.csv --labels recordings/<时间戳>/labels.csv
+
+# 4. 阈值网格扫描（按召回/误报/延迟排序）
+python -m gesture.sweep recordings/<时间戳>/session-1.csv --labels recordings/<时间戳>/labels.csv \
+    --param cast_a_back_min=10,15,20,25,30,40 --param lift_t_on=120,150,180,200,250
+```
+
+### 单元测试
+
+```bash
+python -m gesture.test_detectors    # 15 个合成数据用例（姿态/抛竿/提竿/收线/噪声）
+```
+
 ## 常见问题
 
 | 现象 | 原因 / 解决 |

@@ -55,6 +55,11 @@
   .primary.stop { background: var(--danger); }
   .primary:disabled { opacity: 0.6; }
 
+  .calib { width: 100%; padding: 10px; margin-bottom: 12px; font: inherit; font-size: 14px;
+           color: var(--text); background: var(--surface); border: 1px solid var(--border);
+           border-radius: 12px; cursor: pointer; touch-action: manipulation; }
+  .calib:disabled { opacity: 0.5; cursor: default; }
+
   .msg { margin-bottom: 12px; padding: 10px 14px; font-size: 13px; line-height: 1.5; border-radius: 10px;
          background: var(--surface); border: 1px solid var(--border); }
   .msg:empty { display: none; }
@@ -92,9 +97,11 @@
   </div>
 
   <button class="primary" id="toggleBtn" type="button">开始采集并连接</button>
+  <button class="calib" id="calibBtn" type="button" disabled>校准（竖直握竿静止 3 秒）</button>
   <div class="msg" id="msg"></div>
 
   <div class="kv"><span>传感器权限</span><b id="permState">未请求</b></div>
+  <div class="kv"><span>校准</span><b id="calibState">未校准</b></div>
   <div class="kv"><span>WebSocket</span><b id="wsState">未连接</b></div>
   <div class="kv"><span>发送采样率</span><b><span id="rateVal">0</span> Hz</b></div>
   <div class="kv"><span>往返延迟 RTT</span><b><span id="rttVal">—</span> ms</b></div>
@@ -399,6 +406,14 @@
       if (msg.type === 'pong' && typeof msg.t === 'number') {
         state.rtt = performance.now() - msg.t;
       }
+      if (msg.type === 'calib') {
+        state.calibState = msg;
+        if (msg.state === 'failed') {
+          showMessage('校准失败：' + (msg.reason || '未知原因'));
+        } else if (msg.state === 'done') {
+          showMessage('校准完成 ✓');
+        }
+      }
     };
 
     ws.onclose = function () {
@@ -503,6 +518,13 @@
 
     $('permState').textContent = state.permState;
     $('wsState').textContent = state.wsConnected ? '已连接' : '未连接';
+    var cs = state.calibState;
+    $('calibState').textContent = cs
+      ? (cs.state === 'started' ? '进行中（竖直握竿静止…）'
+        : cs.state === 'done' ? '已完成'
+        : cs.state === 'failed' ? '失败' : cs.state)
+      : '未校准';
+    $('calibBtn').disabled = !state.wsConnected || (cs && cs.state === 'started');
     $('rateVal').textContent = String(state.rate);
     $('rttVal').textContent = state.rtt === null ? '—' : state.rtt.toFixed(1);
     $('sentVal').textContent = String(state.sent);
@@ -557,6 +579,13 @@
   $('toggleBtn').addEventListener('click', function () {
     if (state.running) stop();
     else start();
+  });
+
+  $('calibBtn').addEventListener('click', function () {
+    showMessage('');
+    state.calibState = null;
+    send({ v: PROTOCOL_VERSION, type: 'calib', action: 'request', mode: 'rod_up',
+           t: round3(performance.now()) });
   });
 
   updateUi();

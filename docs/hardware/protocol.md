@@ -186,4 +186,95 @@
 | 版本 | 变更 |
 | :--- | :--- |
 | v0.1 | 第一阶段：hello / motion / orient / stats / ping / pong / status；预留 event |
-| v0.2（规划） | PC 端姿态解算 / 动作识别启用，生成 `event` 广播给 monitor 与游戏客户端；校准消息 |
+| v0.2 | 第二阶段：新增 `pose` / `calib`，正式启用 `event`；新增 `role=game` 订阅通道；CSV 录制/回放 |
+
+---
+
+## 8. v0.2 增量（第二阶段：姿态解算 + 动作识别）
+
+### 8.1 版本与时钟域
+
+- 新消息（`pose` / `event` / `calib`）的 `"v": 1`；v0.1 消息字段原样保留。
+- 两个时钟域：
+  - `phone_t`：手机 `performance.now()`（v0.1 的 `t`，不变）；
+  - `pc_t`：PC 端 `time.perf_counter()` × 1000，接收端进程启动起算的单调毫秒。
+    **`pose` / `event` / `calib` 的 `t` 均为 `pc_t`**。
+- 服务端不校验手机消息的 v 值：旧手机（v:0）照常工作。
+
+### 8.2 pose（PC → monitor / game，约 30 Hz）
+
+PC 端互补滤波姿态解算的连续输出，供监视页画鱼竿、游戏做连续输入。
+
+```json
+{ "v": 1, "type": "pose", "seq": 101, "t": 20150.2,
+  "quality": "ok", "rod_tilt": 42.3, "rod_dir": 118.6,
+  "roll_rate": -12.4, "roll_deg": 315.0, "src": "live" }
+```
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `quality` | `uncalibrated`（初始）/ `calibrating`（姿态收敛中）/ `ok` / `lost`（>1s 无 motion） |
+| `rod_tilt` | 竿仰角：竿轴（设备 +y，竖屏）与水平面夹角 °（−90..90），滤波后 |
+| `rod_dir` | 竿水平朝向 °（0–360），来自 deviceorientation.alpha 的 EMA（信息性，检测不依赖） |
+| `roll_rate` | 绕竿轴角速度（rot.gamma 去零偏 + 低通）°/s |
+| `roll_deg` | 自最近一次 reel/start 起累计的绕竿转角 °（0–360，驱动线轮动画） |
+| `src` | `live` / `replay`（回放转播时由回放器置位） |
+
+### 8.3 event（PC → monitor / game，正式启用）
+
+动作事件由 **PC 端检测器生成**（手机只发原始数据）。`confidence < 0.5` 的事件只写录制 CSV、不广播。
+
+```json
+{ "v": 1, "type": "event", "seq": 7, "name": "cast", "t": 21300.4, "confidence": 0.93,
+  "detail": { "peak_back_dps": 242.2, "fwd_speed_dps": 218.7, "duration_ms": 278,
+              "elev_start_deg": 54.4, "amp_back_deg": 21.3, "axis": "beta" },
+  "src": "live", "device": "iPhone" }
+```
+
+| `name` | 检测逻辑 | `detail` |
+| :--- | :--- | :--- |
+| `cast` 抛竿 | β 轴双相：合格后摆（积分角 ≥ `cast_a_back_min` 且峰值 ≥ `cast_t_back_min`，竿抬角 ≥ `cast_elev_min`）→ 500ms 内反向前摆过阈 | `peak_back_dps` / `fwd_speed_dps` / `duration_ms` / `elev_start_deg` / `amp_back_deg` |
+| `lift` 提竿 | β 轴单相脉冲：起跳即发，要求低竿位（≤ `lift_elev_max`）+ 前 500ms 无预摆 | `peak_gyro_dps` / `jerk` |
+| `reel` 收线 | γ 轴交替半圈计数：3 个合格半圈 → `phase:"start"`；每半圈 → `phase:"tick"`（`direction` ±1、`deg`、`hz`）；空隙 >800ms → `phase:"stop"` | `phase` + `half_turns` / `direction` / `deg` / `hz` |
+
+检测参数集中在 `controller/pc-receiver-demo/gesture/config.py`（可被 `gesture/config.json` 覆盖），
+用 `python -m gesture.sweep` 对真机录制数据做网格扫描调参。
+
+### 8.4 calib（双向：手机 ⇄ PC）
+
+手机页「校准」按钮 → PC 端 3 秒竖直握竿采样 → 估计陀螺零偏与倾角零偏。
+
+```json
+// 手机 → PC（请求）
+{ "v": 0, "type": "calib", "action": "request", "mode": "rod_up", "t": 15230.1 }
+// PC → 手机（直发）+ monitor（广播）
+{ "v": 1, "type": "calib", "state": "started", "t": 15231.0, "mode": "rod_up", "duration_ms": 3000 }
+{ "v": 1, "type": "calib", "state": "done", "t": 18235.2,
+  "result": { "tilt_offset": 1.2, "gyro_bias": {"x": 0.01, "y": -0.03, "z": 0.02}, "sign_tilt": 1 } }
+{ "v": 1, "type": "calib", "state": "failed", "t": 18235.2, "reason": "检测不到竖直握持（|a_y|/|a|=0.31 < 0.85）" }
+```
+
+另外姿态模块会在**静置 ≥1s 时自动更新陀螺零偏**（无需手动校准也能保持精度）。
+
+### 8.5 服务端角色扩展
+
+| 端点 | 角色 | 收到 |
+| :--- | :--- | :--- |
+| `ws?role=game` | 游戏客户端（wjj） | 仅 `status` / `pose` / `event` |
+
+手机伪造防护：`FORWARDED_PHONE_TYPES` 移除 `event`（事件只能由 PC 生成），加入 `calib`。
+
+### 8.6 CSV 录制与离线回放
+
+- `python server.py --record` 后，每个手机连接在 `recordings/<时间戳>/session-<n>.csv` 落盘
+  （motion / orient / pose / event 统一宽表，`pc_t_ms` 为排序键），`meta-<n>.json` 记录设备与统计。
+- `python -m gesture.replay <session.csv>`：离线重放（与线上同一份管线代码）。
+- `python -m gesture.evaluate <session.csv> --labels labels.csv`：与人工打点对齐，输出 TP/FN/FP 与触发延迟。
+- `python -m gesture.sweep <session.csv> --labels ... --param 参数=值1,值2,...`：阈值网格扫描。
+- `recordings/` 已加入 `.gitignore`（数据量大，不入库）。
+
+### 8.7 向后兼容规则
+
+1. 新增类型 `pose` / `calib`；旧监视页忽略未知 type，新旧页面可同时在线。
+2. 旧手机（v:0 协议、无校准按钮）+ 新 PC：照常工作，仅没有手动校准。
+3. 新手机 + 旧 PC：`calib` 请求被静默丢弃，手机 3 秒未收到 `calib/state` 时提示升级 PC 端。
