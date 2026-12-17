@@ -98,6 +98,8 @@ interface AppState {
   playTimeSyncPerf: number;
   clockOffsetMs: number;
   pointerLocked: boolean;
+  /** Fallback input when the browser denies Pointer Lock (iframe/webview etc.). */
+  compatMode: boolean;
   spotEngaged: boolean;
 }
 
@@ -243,6 +245,7 @@ const state: AppState = {
   playTimeSyncPerf: performance.now(),
   clockOffsetMs: 0,
   pointerLocked: false,
+  compatMode: false,
   spotEngaged: false,
 };
 
@@ -775,6 +778,7 @@ function resetToAuth(message = ''): void {
   state.catchResult = null;
   state.playTimeRunning = false;
   state.pointerLocked = false;
+  state.compatMode = false;
   state.spotEngaged = false;
   state.authMode = 'login';
   scene.exitPointerLock();
@@ -930,6 +934,7 @@ function resetFishingLocal(): void {
   state.gesture = null;
   state.lastGesturePower = 0;
   state.lastCast = null;
+  state.compatMode = false;
   scene.cancelCharge();
   scene.setReeling(false);
   scene.setFishingPhase('idle');
@@ -997,14 +1002,19 @@ function enterSpot(spotId: string): void {
   updatePointerOverlay();
   renderHeader();
   void refreshAnglers();
+  // The lobby card click is a user gesture: enter first-person mode right away.
+  // If the browser denies Pointer Lock, requestLookLock falls back to compat mode.
+  void requestLookLock();
 }
 
 function updatePointerOverlay(): void {
   const inSpot = state.spotId !== null && document.body.dataset.view === 'spot';
-  const show = inSpot && !state.pointerLocked && state.modal.kind === null;
+  const lookActive = state.pointerLocked || state.compatMode;
+  const show = inSpot && !lookActive && state.modal.kind === null;
+  document.body.classList.toggle('compat-mode', state.compatMode);
   byId('pointer-capture').classList.toggle('is-hidden', !show);
   byId('fishing-hud').classList.toggle('is-obscured', show);
-  byId('reticle').classList.toggle('is-hidden', !(inSpot && state.pointerLocked));
+  byId('reticle').classList.toggle('is-hidden', !(inSpot && lookActive));
   if (!inSpot) {
     return;
   }
@@ -1021,24 +1031,47 @@ function updatePointerOverlay(): void {
   setText(byId('capture-title'), title);
   setText(byId('capture-desc'), desc);
   setText(byId('btn-lock-pointer'), engaged ? '继续垂钓' : '进入第一视角');
-  setText(byId('hud-input-state'), state.pointerLocked ? '鼠标已锁定' : '鼠标已释放');
+  setText(byId('hud-input-state'), state.pointerLocked ? '鼠标已锁定' : state.compatMode ? '兼容模式' : '鼠标已释放');
 }
 
 async function requestLookLock(): Promise<void> {
-  if (!state.spotId || state.pointerLocked || state.modal.kind !== null) {
+  if (!state.spotId || state.pointerLocked || state.compatMode || state.modal.kind !== null) {
     return;
   }
   try {
     await scene.requestPointerLock();
   } catch {
-    showToast('浏览器未能锁定鼠标，请再点击一次画面重试。', 'warn', 2600);
+    enableCompatMode();
   }
+}
+
+/**
+ * Compatibility mode keeps the game fully playable when Pointer Lock is denied
+ * (for example inside an iframe/webview). The cursor stays visible: move the mouse
+ * over the water to look around, and hold the left button while dragging to swing.
+ */
+function enableCompatMode(): void {
+  if (!state.spotId || state.modal.kind !== null || state.compatMode) {
+    return;
+  }
+  state.pointerLocked = false;
+  state.compatMode = true;
+  state.spotEngaged = true;
+  state.gesture = null;
+  state.holding = false;
+  scene.cancelCharge();
+  byId('reticle').classList.toggle('is-charging', false);
+  updateGestureHud();
+  updatePointerOverlay();
+  updateLiveHints(serverNow());
+  showToast('浏览器未允许锁定鼠标，已启用兼容模式：在水面移动鼠标环顾，按住左键拖动甩竿。', 'warn', 5000);
 }
 
 function handlePointerLockChange(): void {
   const locked = scene.isPointerLocked();
   if (locked) {
     state.pointerLocked = true;
+    state.compatMode = false;
     state.spotEngaged = true;
     updatePointerOverlay();
     updateLiveHints(serverNow());
@@ -1193,7 +1226,13 @@ function updateLiveHints(now: number): void {
   }
   const hint = byId('hud-hint');
   const input = byId('hud-input-state');
-  setText(input, !state.pointerLocked ? '鼠标已释放' : state.gesture?.active ? '挥竿蓄力中' : state.holding ? '收线中' : '鼠标已锁定');
+  setText(input, !state.pointerLocked && !state.compatMode
+    ? '鼠标已释放'
+    : state.gesture?.active
+      ? '挥竿蓄力中'
+      : state.holding
+        ? '收线中'
+        : state.compatMode ? '兼容模式' : '鼠标已锁定');
   if (state.phase === 'IDLE') {
     if (state.pendingAction === 'CAST') {
       setText(hint, '正在甩竿…');
@@ -1204,7 +1243,9 @@ function updateLiveHints(now: number): void {
       } else if (state.gesture?.active) {
         setText(hint, state.gesture.power >= minSwingPower() ? '松开左键完成抛投 · 幅度越大越远' : '继续挥动鼠标，幅度再大一些');
       } else {
-        setText(hint, '按住左键并移动鼠标甩竿 · 幅度越大越远');
+        setText(hint, state.compatMode
+          ? '兼容模式：在水面移动鼠标环顾，按住左键拖动甩竿'
+          : '按住左键并移动鼠标甩竿 · 幅度越大越远');
       }
     }
   } else if (state.phase === 'CASTING') {
@@ -1218,7 +1259,7 @@ function updateLiveHints(now: number): void {
 }
 
 function startHold(): void {
-  if (!state.pointerLocked || state.spotId === null || state.phase !== 'FIGHTING' || state.holding) {
+  if ((!state.pointerLocked && !state.compatMode) || state.spotId === null || state.phase !== 'FIGHTING' || state.holding) {
     return;
   }
   state.holding = true;
@@ -1519,6 +1560,7 @@ function handleSocketStatus(status: SocketStatus): void {
   } else if (status === 'reconnecting') {
     state.playTimeRunning = false;
     state.holding = false;
+    state.compatMode = false;
     state.pendingAction = null;
     state.fighting = null;
     state.phase = 'IDLE';
@@ -1563,6 +1605,7 @@ function handleAuthOk(message: Incoming): void {
   state.holding = false;
   state.phase = 'IDLE';
   state.pointerLocked = false;
+  state.compatMode = false;
   state.spotEngaged = false;
   const catalog = state.catalog;
   scene.configureCast(catalog.castMinPowerPermille, catalog.castMinDistanceMeters, catalog.castMaxDistanceMeters);
@@ -1786,8 +1829,14 @@ function handleServerMessage(message: Incoming): void {
 // Pointer-lock mouse input
 // ---------------------------------------------------------------------------
 
+function isUiInteractionTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest(
+    'button, a, input, select, textarea, [data-action], .topbar, .room-banner, .spot-anglers, .pointer-capture, .modal-backdrop',
+  ));
+}
+
 function handleMouseMove(event: MouseEvent): void {
-  if (!state.pointerLocked || state.modal.kind !== null || !state.spotId) {
+  if ((!state.pointerLocked && !state.compatMode) || state.modal.kind !== null || !state.spotId) {
     return;
   }
   const dx = event.movementX || 0;
@@ -1809,13 +1858,16 @@ function handleMouseMove(event: MouseEvent): void {
     byId('reticle').classList.toggle('is-charging', gesture.power >= minSwingPower());
     updateGestureHud();
     updateLiveHints(serverNow());
-  } else {
+  } else if (state.pointerLocked || !isUiInteractionTarget(event.target)) {
     scene.look(dx, dy);
   }
 }
 
 function handleMouseDown(event: MouseEvent): void {
-  if (event.button !== 0 || !state.pointerLocked || state.modal.kind !== null || !state.spotId) {
+  if (event.button !== 0 || state.modal.kind !== null || !state.spotId) {
+    return;
+  }
+  if (!state.pointerLocked && (!state.compatMode || isUiInteractionTarget(event.target))) {
     return;
   }
   if (state.pendingAction !== null) {
@@ -2001,7 +2053,7 @@ function bindEvents(): void {
   document.addEventListener('mousemove', handleMouseMove);
   document.addEventListener('pointerlockchange', handlePointerLockChange);
   document.addEventListener('pointerlockerror', () => {
-    showToast('浏览器未能锁定鼠标，请再点击一次画面重试。', 'warn', 2600);
+    enableCompatMode();
   });
   document.addEventListener('keydown', handleKeydown);
   document.addEventListener('contextmenu', (event) => {
@@ -2038,6 +2090,7 @@ function exposeTestApi(): void {
       holding: state.holding,
       pendingAction: state.pendingAction,
       pointerLocked: state.pointerLocked,
+      compatMode: state.compatMode,
       gesture: state.gesture ? { ...state.gesture } : null,
       lastGesturePower: state.lastGesturePower,
       lastCast: state.lastCast ? { ...state.lastCast } : null,
