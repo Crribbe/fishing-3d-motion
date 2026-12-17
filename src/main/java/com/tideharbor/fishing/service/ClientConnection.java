@@ -1,6 +1,8 @@
 package com.tideharbor.fishing.service;
 
 import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -33,9 +35,23 @@ final class ClientConnection {
     }
 
     void send(Object payload) {
+        // Every live frame carries a server clock sample so browser countdowns do not
+        // depend on the player's PC clock. The payload map can be shared by a room
+        // broadcast, so clone before attaching the timestamp.
+        Object outbound = payload;
+        if (payload instanceof Map<?, ?> source && source.get("type") instanceof String) {
+            Map<String, Object> stamped = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> entry : source.entrySet()) {
+                if (entry.getKey() instanceof String key) {
+                    stamped.put(key, entry.getValue());
+                }
+            }
+            stamped.put("serverTimeMs", System.currentTimeMillis());
+            outbound = stamped;
+        }
         final String json;
         try {
-            json = mapper.writeValueAsString(payload);
+            json = mapper.writeValueAsString(outbound);
         } catch (JsonProcessingException exception) {
             log.error("Could not serialize outbound message type={}",
                     payload instanceof java.util.Map<?, ?> map ? map.get("type") : "?", exception);
@@ -67,4 +83,3 @@ final class ClientConnection {
         }
     }
 }
-

@@ -15,16 +15,16 @@ public class FishingProperties {
     private long biteMaxMs = 2800;
     private long castCooldownMs = 600;
     private long strikeWindowBaseMs = 1700;
-    private double reelProgressBase = 10.0;
+    private double reelProgressBase = 12.0;
     private double reelSlackDecay = 1.2;
     private double tensionStart = 12.0;
-    private double tensionGainBase = 19.0;
+    private double tensionGainBase = 23.0;
     private double tensionRecovery = 24.0;
     private long fightTimeoutMs = 45000;
     private int starterCoins = 60;
     private long tokenTtlHours = 168;
     private long playtimeFlushMs = 10000;
-    private int tideThreshold = 100;
+    private int tideThreshold = 50;
     private long tideDurationMs = 30000;
     private double tideRareBonus = 0.6;
     private int leaderboardSize = 10;
@@ -217,4 +217,3 @@ public class FishingProperties {
         this.chatMinIntervalMs = chatMinIntervalMs;
     }
 }
-
