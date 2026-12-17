@@ -1,12 +1,10 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import type { RoomPlayer, ServerPhase } from './types';
 
 /**
- * The placeholder harbor is deliberately self-contained: no textures, fonts or model
- * files are required. Every visible object is built from simple Three.js primitives.
- * A MiniMax GLB can later replace a whole spot or the avatar body through the manifest
- * in public/assets/models/manifest.json (see docs/ASSET_GUIDE.md).
+ * V0.2 first-person harbor scene. The placeholder environments are still built from
+ * Three.js primitives and can be replaced through the GLB asset manifest; the camera,
+ * mouse-look, first-person rod, swing gesture and bobber are owned by this class.
  */
 
 interface Look {
@@ -39,10 +37,10 @@ interface LookState {
   sunPosition: THREE.Vector3;
 }
 
-interface SeatLayout {
-  y: number;
-  z: number;
-  bobberZ: number;
+interface FirstPersonLayout {
+  eyeY: number;
+  eyeZ: number;
+  pitch: number;
 }
 
 interface SpotEnvironment {
@@ -57,29 +55,6 @@ interface FishJumper {
   baseZ: number;
   phase: number;
   speed: number;
-}
-
-interface Avatar {
-  userId: number;
-  username: string;
-  isOwn: boolean;
-  phase: ServerPhase;
-  outfitColor: string;
-  group: THREE.Group;
-  modelRoot: THREE.Group;
-  placeholderRoot: THREE.Group;
-  rodPivot: THREE.Group;
-  rodTip: THREE.Object3D;
-  line: THREE.Line;
-  bobber: THREE.Mesh;
-  label: THREE.Sprite;
-  ring: THREE.Mesh;
-  baseX: number;
-  baseY: number;
-  baseZ: number;
-  bobberX: number;
-  bobberZ: number;
-  customAvatarAttached: boolean;
 }
 
 interface MeshOptions {
@@ -98,7 +73,7 @@ interface MeshOptions {
 }
 
 interface ManifestModel {
-  slot: 'spot' | 'avatar';
+  slot: 'spot';
   id?: string;
   file: string;
   scale?: number;
@@ -111,12 +86,21 @@ interface AssetManifest {
   models?: ManifestModel[];
 }
 
-const SPOT_IDS = ['dawn_pier', 'coral_bay', 'abyss_bay'] as const;
+type BobberMode = 'idle' | 'flying' | 'waiting' | 'bite' | 'fighting';
+type SpotPhase = 'idle' | 'casting' | 'bite' | 'fighting';
 
-const SEAT_LAYOUTS: Record<string, SeatLayout> = {
-  dawn_pier: { y: 0.55, z: 0.52, bobberZ: -4.5 },
-  coral_bay: { y: 0.33, z: 0.62, bobberZ: -4.35 },
-  abyss_bay: { y: 0.61, z: 0.5, bobberZ: -4.5 },
+const SPOT_IDS = ['dawn_pier', 'coral_bay', 'abyss_bay'] as const;
+const LOOK_SENSITIVITY = 0.0022;
+const YAW_LIMIT = 1.05;
+const PITCH_MIN = -0.65;
+const PITCH_MAX = 0.22;
+const ROD_BASE_Y = -0.29;
+const ROD_BASE_X = -1.16;
+
+const FIRST_PERSON_LAYOUTS: Record<string, FirstPersonLayout> = {
+  dawn_pier: { eyeY: 2.25, eyeZ: -1.72, pitch: -0.22 },
+  coral_bay: { eyeY: 2.0, eyeZ: -1.12, pitch: -0.22 },
+  abyss_bay: { eyeY: 2.28, eyeZ: -1.32, pitch: -0.22 },
 };
 
 const LOOKS: Record<string, Look> = {
@@ -181,25 +165,9 @@ function cloneLook(look: Look): LookState {
   };
 }
 
-function asServerPhase(phase: string): ServerPhase {
-  if (phase === 'casting' || phase === 'bite' || phase === 'fighting') {
-    return phase;
-  }
-  return 'idle';
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
 }
-
-function hashName(name: string): number {
-  let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = ((hash << 5) - hash + name.charCodeAt(i)) | 0;
-  }
-  return Math.abs(hash);
-}
-
-const AVATAR_COLORS = [
-  '#ffcf83', '#80dfcc', '#ffb099', '#c6b1f4', '#9fd2ff', '#ffb8d2',
-  '#cbdc8e', '#ffd76f', '#8ed6a6', '#ffa77a', '#95c7ff', '#e6a6ff',
-];
 
 export class HarborScene {
   private readonly container: HTMLElement;
@@ -214,22 +182,37 @@ export class HarborScene {
   private water!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
   private waterBase!: Float32Array;
   private environments = new Map<string, SpotEnvironment>();
-  private avatars = new Map<number, Avatar>();
-  private avatarOrder: number[] = [];
   private jumpers: FishJumper[] = [];
   private lookCurrent!: LookState;
   private lookTarget!: LookState;
-  private currentSpotId = 'dawn_pier';
-  private ownUserId: number | null = null;
-  private ownPhase: ServerPhase = 'idle';
-  private avatarTemplate: THREE.Group | null = null;
-  private avatarScale = 0.9;
-  private avatarOffset = new THREE.Vector3();
-  private avatarRotationY = 0;
+  private mode: 'lobby' | 'spot' = 'lobby';
   private running = false;
   private elapsed = 0;
   private lastFrame = 0;
+  private yaw = 0;
+  private pitch = 0;
+
+  private rodRig!: THREE.Group;
+  private rodTip!: THREE.Object3D;
+  private bobber!: THREE.Group;
+  private fishLine!: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+  private chargeMarker!: THREE.Group;
+  private chargeMarkerMaterial!: THREE.MeshBasicMaterial;
+  private readonly markerLow = new THREE.Color('#72e6f2');
+  private readonly markerHigh = new THREE.Color('#ffd166');
+  private charging = false;
+  private chargePower = 0;
+  private bobberMode: BobberMode = 'idle';
+  private bobberStart = new THREE.Vector3();
+  private bobberTarget = new THREE.Vector3();
+  private flightStartedAt = 0;
+  private flightDurationSec = 0.6;
+  private castReleaseAt = -10;
+  private reeling = false;
+  private castMinDistanceMeters = 5.0;
+  private castMaxDistanceMeters = 18.0;
   private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -260,10 +243,10 @@ export class HarborScene {
     });
 
     this.scene = new THREE.Scene();
-    this.scene.fog = new THREE.Fog(0xe9b88f, 30, 98);
-    this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 220);
-    this.camera.position.set(0, 4.05, 11.8);
-    this.camera.lookAt(0, 1.55, -2.8);
+    this.scene.fog = new THREE.Fog(0xe7c19d, 30, 98);
+    this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.05, 220);
+    this.camera.rotation.order = 'YXZ';
+    this.scene.add(this.camera);
 
     this.buildSkyAndSun();
     this.buildLights();
@@ -273,6 +256,7 @@ export class HarborScene {
     for (const spotId of SPOT_IDS) {
       this.environments.set(spotId, this.buildEnvironment(spotId));
     }
+    this.buildFirstPersonRig();
     this.applyLookToScene();
 
     this.handleResize();
@@ -282,83 +266,212 @@ export class HarborScene {
     });
     void this.loadCustomAssets();
 
-    this.setSpot('dawn_pier');
+    this.showLobby();
     this.running = true;
     this.lastFrame = performance.now();
     requestAnimationFrame(this.frame);
     return true;
   }
 
-  setSpot(spotId: string): void {
-    if (!LOOKS[spotId]) {
-      return;
-    }
-    this.currentSpotId = spotId;
-    this.lookTarget = cloneLook(LOOKS[spotId]);
-    for (const [id, environment] of this.environments) {
-      environment.root.visible = id === spotId;
-    }
-    this.avatarOrder.forEach((userId, index) => {
-      const avatar = this.avatars.get(userId);
-      if (avatar) {
-        this.placeAvatar(avatar, index, this.avatarOrder.length);
-      }
-    });
-  }
-
-  /**
-   * Reconciles the avatars with a ROOM_STATE snapshot. Existing three.js objects are
-   * re-used so small broadcasts (chat, tide, feed) never rebuild the scene.
-   */
-  setPlayers(players: RoomPlayer[], ownUserId: number | null): void {
-    this.ownUserId = ownUserId;
-    const nextIds = new Set(players.map((player) => player.userId));
-    for (const [userId, avatar] of [...this.avatars.entries()]) {
-      if (!nextIds.has(userId)) {
-        this.removeAvatar(avatar);
-        this.avatars.delete(userId);
-      }
-    }
-    this.avatarOrder = players.map((player) => player.userId);
-    const total = players.length;
-    this.updateCamera();
-    players.forEach((player, index) => {
-      let avatar = this.avatars.get(player.userId);
-      if (!avatar) {
-        avatar = this.createAvatar(player, index);
-        this.avatars.set(player.userId, avatar);
-        this.scene.add(avatar.group, avatar.line, avatar.bobber);
-        if (this.avatarTemplate) {
-          this.attachCustomAvatar(avatar);
-        }
-      }
-      const isOwn = player.userId === ownUserId;
-      this.placeAvatar(avatar, index, total);
-      avatar.phase = isOwn ? this.ownPhase : asServerPhase(player.phase);
-      this.setOwnRing(avatar, isOwn);
-    });
-  }
-
-  setOwnPhase(phase: ServerPhase): void {
-    this.ownPhase = phase;
-    if (this.ownUserId !== null) {
-      const avatar = this.avatars.get(this.ownUserId);
-      if (avatar) {
-        avatar.phase = phase;
-      }
-    }
+  /** Called once after AUTH_OK so the 3D landing marker matches the server preview. */
+  configureCast(_minPowerPermille: number, minDistanceMeters: number, maxDistanceMeters: number): void {
+    this.castMinDistanceMeters = Math.max(0.5, minDistanceMeters);
+    this.castMaxDistanceMeters = Math.max(this.castMinDistanceMeters, maxDistanceMeters);
   }
 
   showLobby(): void {
-    this.ownPhase = 'idle';
-    this.setSpot('dawn_pier');
-    this.setPlayers([], null);
+    this.mode = 'lobby';
+    this.applySpotVisibility('dawn_pier');
+    this.lookTarget = cloneLook(LOOKS.dawn_pier);
+    this.resetCastVisuals();
+    this.chargeMarker.visible = false;
+    this.rodRig.visible = false;
+    this.camera.fov = 42;
+    this.camera.position.set(0, 4.05, 11.8);
+    this.camera.lookAt(0, 1.55, -2.8);
+    this.camera.updateProjectionMatrix();
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = width / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+  }
+
+  enterSpot(spotId: string): void {
+    const layout = FIRST_PERSON_LAYOUTS[spotId];
+    if (!layout || !LOOKS[spotId]) {
+      return;
+    }
+    this.mode = 'spot';
+    this.applySpotVisibility(spotId);
+    this.lookTarget = cloneLook(LOOKS[spotId]);
+    this.resetCastVisuals();
+    this.chargeMarker.visible = false;
+    this.rodRig.visible = true;
+    this.yaw = 0;
+    this.pitch = layout.pitch;
+    this.camera.fov = 55;
+    this.camera.position.set(0, layout.eyeY, layout.eyeZ);
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    const width = this.container.clientWidth || window.innerWidth;
+    const height = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = width / Math.max(1, height);
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** Mouse movement while pointer-locked: rotate the first-person view, clamped politely. */
+  look(dx: number, dy: number): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    this.yaw = clamp(this.yaw - dx * LOOK_SENSITIVITY, -YAW_LIMIT, YAW_LIMIT);
+    this.pitch = clamp(this.pitch - dy * LOOK_SENSITIVITY, PITCH_MIN, PITCH_MAX);
+    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    if (this.charging) {
+      this.updateChargeMarker(this.chargePower);
+    }
+  }
+
+  getViewAngles(): { yaw: number; pitch: number } {
+    return { yaw: this.yaw, pitch: this.pitch };
+  }
+
+  getDebugState(): { mode: string; bobberMode: BobberMode; charging: boolean; chargePower: number; reeling: boolean } {
+    return {
+      mode: this.mode,
+      bobberMode: this.bobberMode,
+      charging: this.charging,
+      chargePower: this.chargePower,
+      reeling: this.reeling,
+    };
+  }
+
+  /** Called on every mouse move during the left-button swing gesture. */
+  setCastCharge(power: number, active: boolean): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    this.chargePower = clamp(power, 0, 1);
+    this.charging = active && this.bobberMode === 'idle';
+    this.chargeMarker.visible = this.charging;
+    if (this.charging) {
+      this.updateChargeMarker(this.chargePower);
+    }
+  }
+
+  cancelCharge(): void {
+    this.charging = false;
+    this.chargePower = 0;
+    this.chargeMarker.visible = false;
+  }
+
+  /**
+   * Releases the swing: the bobber is thrown from the first-person rod tip to a water
+   * point in the current look direction. The landing distance grows linearly with the
+   * gesture amplitude (0..1); the returned target can be ignored by the caller.
+   */
+  releaseCast(power: number): THREE.Vector3 {
+    const normalized = clamp(power, 0, 1);
+    this.chargePower = normalized;
+    this.charging = false;
+    this.chargeMarker.visible = false;
+    const landing = this.computeCastTarget(normalized);
+    this.bobberStart.copy(this.rodTip.getWorldPosition(this.tmpA));
+    this.bobberTarget.copy(landing);
+    this.flightStartedAt = this.elapsed;
+    this.flightDurationSec = 0.42 + normalized * 0.28;
+    this.castReleaseAt = this.elapsed;
+    this.bobberMode = 'flying';
+    this.bobber.position.copy(this.bobberStart);
+    this.bobber.visible = true;
+    this.fishLine.visible = true;
+    return landing;
+  }
+
+  setReeling(reeling: boolean): void {
+    this.reeling = reeling;
+  }
+
+  setFishingPhase(phase: SpotPhase): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    if (phase === 'idle') {
+      this.resetCastVisuals();
+      this.chargeMarker.visible = false;
+    } else if (phase === 'bite') {
+      this.bobberMode = 'bite';
+      this.bobber.visible = true;
+      this.fishLine.visible = true;
+    } else if (phase === 'fighting') {
+      this.bobberMode = 'fighting';
+      this.bobber.visible = true;
+      this.fishLine.visible = true;
+    }
+  }
+
+  requestPointerLock(): Promise<void> {
+    try {
+      return Promise.resolve(this.renderer.domElement.requestPointerLock() as unknown as Promise<void> | void);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  exitPointerLock(): void {
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock();
+    }
+  }
+
+  isPointerLocked(): boolean {
+    return document.pointerLockElement === this.renderer.domElement;
+  }
+
+  private resetCastVisuals(): void {
+    this.charging = false;
+    this.chargePower = 0;
+    this.bobberMode = 'idle';
+    this.reeling = false;
+    this.castReleaseAt = -10;
+    this.flightDurationSec = 0;
+    if (this.bobber) {
+      this.bobber.visible = false;
+      this.fishLine.visible = false;
+    }
+  }
+
+  private applySpotVisibility(spotId: string): void {
+    for (const [id, environment] of this.environments) {
+      environment.root.visible = id === spotId;
+    }
+  }
+
+  private computeCastTarget(power: number): THREE.Vector3 {
+    const normalized = clamp(power, 0, 1);
+    const distance = this.castMinDistanceMeters
+      + normalized * (this.castMaxDistanceMeters - this.castMinDistanceMeters);
+    const dirX = -Math.sin(this.yaw);
+    const dirZ = -Math.cos(this.yaw);
+    return new THREE.Vector3(
+      this.camera.position.x + dirX * distance,
+      0.085,
+      this.camera.position.z + dirZ * distance,
+    );
+  }
+
+  private updateChargeMarker(power: number): void {
+    if (!this.chargeMarker) {
+      return;
+    }
+    const target = this.computeCastTarget(power);
+    this.chargeMarker.position.set(target.x, 0.045, target.z);
+    this.chargeMarkerMaterial.color.lerpColors(this.markerLow, this.markerHigh, power);
+    this.chargeMarkerMaterial.opacity = 0.62 + power * 0.3;
   }
 
   // -------------------------------------------------------------------
   // Base scene
   // -------------------------------------------------------------------
-
   private buildSkyAndSun(): void {
     const skyGeometry = new THREE.SphereGeometry(100, 32, 20);
     const skyMaterial = new THREE.ShaderMaterial({
@@ -787,249 +900,170 @@ export class HarborScene {
   }
 
   // -------------------------------------------------------------------
-  // Avatars, rods, lines and bobbers
+  // First-person rig, bobber, charge marker
   // -------------------------------------------------------------------
 
-  private createAvatar(player: RoomPlayer, index: number): Avatar {
-    const group = new THREE.Group();
-    const modelRoot = new THREE.Group();
-    modelRoot.name = 'avatar:model';
-    const placeholderRoot = new THREE.Group();
-    placeholderRoot.name = 'avatar:placeholder';
-    group.add(modelRoot, placeholderRoot);
-    modelRoot.add(placeholderRoot);
+  private buildFirstPersonRig(): void {
+    this.rodRig = new THREE.Group();
+    this.rodRig.name = 'first-person-rod';
+    this.rodRig.position.set(0.30, ROD_BASE_Y, -0.46);
+    this.rodRig.rotation.set(ROD_BASE_X, 0, 0.11);
+    this.camera.add(this.rodRig);
 
-    const usedColors = new Set(Array.from(this.avatars.values()).map((existing) => existing.outfitColor));
-    let color = AVATAR_COLORS[hashName(player.username) % AVATAR_COLORS.length];
-    for (let offset = 0; offset < AVATAR_COLORS.length; offset += 1) {
-      const candidate = AVATAR_COLORS[(hashName(player.username) + offset) % AVATAR_COLORS.length];
-      if (!usedColors.has(candidate)) {
-        color = candidate;
-        break;
-      }
+    // Rod shaft, cork grip, reel and gold bands. Everything is sized for the near
+    // camera; the tip moves up/back during a charge and flicks forward on release.
+    this.cylinder(this.rodRig, 0.0065, 0.021, 2.62, '#243b45', 0, 1.35, 0, 6,
+      { metalness: 0.35, roughness: 0.42 });
+    this.cylinder(this.rodRig, 0.028, 0.032, 0.36, '#c98e5a', 0, 0.2, 0, 8, { roughness: 0.9 });
+    this.cylinder(this.rodRig, 0.036, 0.036, 0.055, '#e4b55f', 0, 0.02, 0, 8,
+      { metalness: 0.5, roughness: 0.35 });
+    for (const bandY of [0.78, 1.46, 2.14]) {
+      this.cylinder(this.rodRig, 0.0195, 0.021, 0.055, '#e4b55f', 0, bandY, 0, 8,
+        { metalness: 0.45, roughness: 0.34, emissive: '#8e6326', emissiveIntensity: 0.22 });
     }
-    const skin = '#f2c7a5';
-    const dark = '#243548';
-    // Boots, trousers, torso, arms, head and a straw hat: intentionally a small,
-    // friendly low-poly silhouette that reads well against all three palettes.
-    for (const side of [-1, 1]) {
-      this.box(placeholderRoot, 0.2, 0.3, 0.28, dark, side * 0.16, 0.17, 0);
-      this.box(placeholderRoot, 0.23, 0.46, 0.3, '#35506a', side * 0.16, 0.51, 0);
-    }
-    this.cylinder(placeholderRoot, 0.28, 0.36, 0.74, color, 0, 1.04, 0, 6);
-    this.box(placeholderRoot, 0.66, 0.14, 0.42, '#f1e6cb', 0, 0.66, 0);
-    const leftArm = this.mesh(placeholderRoot, new THREE.CylinderGeometry(0.1, 0.12, 0.65, 6), '#f2c7a5',
-      -0.44, 1.04, 0, { rz: -0.5 });
-    leftArm.rotation.x = -0.2;
-    this.mesh(placeholderRoot, new THREE.CylinderGeometry(0.1, 0.12, 0.64, 6), '#f2c7a5',
-      0.43, 1.12, -0.12, { rz: 0.75, rx: -0.75 });
-    this.sphere(placeholderRoot, 0.26, skin, 0, 1.57, 0, { sy: 1.05 });
-    this.cylinder(placeholderRoot, 0.39, 0.42, 0.065, '#e6c382', 0, 1.77, 0, 12);
-    this.cylinder(placeholderRoot, 0.21, 0.27, 0.25, '#dcb16f', 0, 1.9, 0, 10);
-    this.cylinder(placeholderRoot, 0.2, 0.22, 0.045, '#c96f57', 0, 1.8, 0, 12);
-    this.cylinder(placeholderRoot, 0.3, 0.37, 0.3, '#7a5c44', -0.0, 1.08, 0.27, 6);
-    this.box(placeholderRoot, 0.14, 0.38, 0.1, '#5c4433', 0, 1.16, 0.42, { rx: -0.08 });
+    this.cylinder(this.rodRig, 0.07, 0.07, 0.042, '#d8b063', -0.055, 0.36, 0.018, 12,
+      { rz: Math.PI / 2, metalness: 0.55, roughness: 0.35 });
+    this.cylinder(this.rodRig, 0.028, 0.035, 0.052, '#2c3d44', -0.082, 0.36, 0.018, 10,
+      { rz: Math.PI / 2, metalness: 0.4, roughness: 0.45 });
+    this.box(this.rodRig, 0.085, 0.016, 0.02, '#e4b55f', -0.10, 0.35, 0.07, { rz: 0.45 });
 
-    const rodPivot = new THREE.Group();
-    rodPivot.position.set(0.42, 1.32, -0.18);
-    rodPivot.rotation.set(-0.9, 0, -0.12);
-    placeholderRoot.add(rodPivot);
-    this.cylinder(rodPivot, 0.018, 0.045, 2.6, '#c9904f', 0, 1.3, 0, 6);
-    this.cylinder(rodPivot, 0.055, 0.055, 0.2, '#49382e', 0, 0.15, 0, 7);
-    const rodTip = new THREE.Object3D();
-    rodTip.position.set(0, 2.6, 0);
-    rodPivot.add(rodTip);
+    // A low-poly hand and rolled sleeve anchor the rod in the bottom-right of the view.
+    this.sphere(this.rodRig, 0.108, '#eec09b', -0.035, -0.005, 0.035,
+      { sx: 1.0, sy: 1.2, sz: 0.88, roughness: 0.85 });
+    this.sphere(this.rodRig, 0.046, '#e4b08e', 0.055, 0.055, 0.025,
+      { sx: 0.8, sy: 1.25, sz: 0.8, roughness: 0.85, rz: -0.4 });
+    this.cylinder(this.rodRig, 0.105, 0.125, 0.19, '#f47e6d', -0.15, -0.2, 0.04, 8,
+      { rz: 0.68, roughness: 0.85 });
+    this.cylinder(this.rodRig, 0.112, 0.116, 0.055, '#ffe2a4', -0.09, -0.115, 0.04, 8,
+      { rz: 0.68, roughness: 0.8 });
 
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(0.55, 0.035, 6, 24),
-      new THREE.MeshBasicMaterial({ color: '#ffe08a', transparent: true, opacity: 0.88 }),
-    );
-    ring.rotation.x = Math.PI / 2;
-    ring.position.y = 0.025;
-    group.add(ring);
+    this.sphere(this.rodRig, 0.022, '#ffe19e', 0, 2.64, 0,
+      { emissive: '#ffd166', emissiveIntensity: 1.4, roughness: 0.25 });
+    this.rodTip = new THREE.Object3D();
+    this.rodTip.position.set(0, 2.65, 0);
+    this.rodRig.add(this.rodTip);
 
-    const label = this.makeLabel(player.username, color, player.userId === this.ownUserId);
-    label.position.set(0, 2.76, 0);
-    group.add(label);
+    this.bobber = new THREE.Group();
+    this.bobber.name = 'first-person-bobber';
+    this.sphere(this.bobber, 0.095, '#ff6b5e', 0, 0, 0,
+      { emissive: '#9e2e27', emissiveIntensity: 0.4, roughness: 0.45 });
+    this.sphere(this.bobber, 0.061, '#fff3da', 0, 0.055, 0,
+      { sy: 0.82, roughness: 0.6 });
+    this.cylinder(this.bobber, 0.013, 0.018, 0.23, '#fff3da', 0, 0.19, 0, 6, { roughness: 0.55 });
+    this.bobber.visible = false;
+    this.scene.add(this.bobber);
 
     const lineGeometry = new THREE.BufferGeometry();
     lineGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
-    const line = new THREE.Line(lineGeometry, new THREE.LineBasicMaterial({
-      color: '#effcff',
+    this.fishLine = new THREE.Line(
+      lineGeometry,
+      new THREE.LineBasicMaterial({ color: '#effcff', transparent: true, opacity: 0.72 }),
+    );
+    this.fishLine.frustumCulled = false;
+    this.fishLine.visible = false;
+    this.scene.add(this.fishLine);
+
+    this.chargeMarker = new THREE.Group();
+    this.chargeMarker.name = 'cast-landing-marker';
+    this.chargeMarkerMaterial = new THREE.MeshBasicMaterial({
+      color: '#72e6f2',
       transparent: true,
-      opacity: 0.58,
-    }));
-    line.frustumCulled = false;
-    line.visible = false;
-
-    const bobber = new THREE.Mesh(
-      new THREE.SphereGeometry(0.105, 8, 6),
-      new THREE.MeshStandardMaterial({ color: '#ff6b5e', emissive: '#b03026', emissiveIntensity: 0.45, roughness: 0.45 }),
-    );
-    const bobberStem = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.018, 0.018, 0.2, 5),
-      new THREE.MeshBasicMaterial({ color: '#fff4da' }),
-    );
-    bobberStem.position.y = 0.12;
-    bobber.add(bobberStem);
-    bobber.visible = false;
-
-    const avatar: Avatar = {
-      userId: player.userId,
-      username: player.username,
-      isOwn: player.userId === this.ownUserId,
-      phase: 'idle',
-      outfitColor: color,
-      group,
-      modelRoot,
-      placeholderRoot,
-      rodPivot,
-      rodTip,
-      line,
-      bobber,
-      label,
-      ring,
-      baseX: 0,
-      baseY: 0,
-      baseZ: 0,
-      bobberX: 0,
-      bobberZ: 0,
-      customAvatarAttached: false,
-    };
-    this.placeAvatar(avatar, index, 1);
-    return avatar;
-  }
-
-  private makeLabel(username: string, accent: string, isOwn: boolean): THREE.Sprite {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 128;
-    const context = canvas.getContext('2d');
-    if (context) {
-      const text = isOwn ? `${username} · 你` : username;
-      context.font = '600 42px "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif';
-      context.textAlign = 'center';
-      context.textBaseline = 'middle';
-      const width = Math.min(480, context.measureText(text).width + 58);
-      context.fillStyle = 'rgba(6, 28, 40, 0.78)';
-      this.roundedRect(context, 256 - width / 2, 27, width, 74, 24);
-      context.fill();
-      context.strokeStyle = isOwn ? '#ffe08a' : `${accent}dd`;
-      context.lineWidth = 3;
-      this.roundedRect(context, 256 - width / 2, 27, width, 74, 24);
-      context.stroke();
-      context.fillStyle = '#fff8e9';
-      context.fillText(text, 256, 66);
-    }
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    texture.minFilter = THREE.LinearFilter;
-    const material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false });
-    const sprite = new THREE.Sprite(material);
-    sprite.scale.set(2.1, 0.525, 1);
-    sprite.renderOrder = 5;
-    return sprite;
-  }
-
-  private roundedRect(context: CanvasRenderingContext2D, x: number, y: number, width: number, height: number, radius: number): void {
-    context.beginPath();
-    context.moveTo(x + radius, y);
-    context.lineTo(x + width - radius, y);
-    context.quadraticCurveTo(x + width, y, x + width, y + radius);
-    context.lineTo(x + width, y + height - radius);
-    context.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
-    context.lineTo(x + radius, y + height);
-    context.quadraticCurveTo(x, y + height, x, y + height - radius);
-    context.lineTo(x, y + radius);
-    context.quadraticCurveTo(x, y, x + radius, y);
-    context.closePath();
-  }
-
-  private placeAvatar(avatar: Avatar, index: number, count: number): void {
-    const layout = SEAT_LAYOUTS[this.currentSpotId] ?? SEAT_LAYOUTS.dawn_pier;
-    // Centre small groups instead of anchoring them to the left-most plank; as more
-    // players enter, the group tightens naturally and still supports all 12 seats.
-    const safeCount = Math.max(1, count);
-    const spacing = safeCount <= 4 ? 1.75 : safeCount <= 8 ? 1.45 : 1.18;
-    const x = (index - (safeCount - 1) / 2) * spacing;
-    avatar.baseX = x;
-    avatar.baseY = layout.y;
-    avatar.baseZ = layout.z;
-    avatar.group.position.set(x, layout.y, layout.z);
-    avatar.bobberX = x * 0.66;
-    avatar.bobberZ = layout.bobberZ - (index % 3) * 0.58;
-    avatar.group.userData.seatIndex = index;
-  }
-
-  private setOwnRing(avatar: Avatar, own: boolean): void {
-    avatar.isOwn = own;
-    (avatar.ring.material as THREE.MeshBasicMaterial).color.set(own ? '#ffe08a' : '#b4e9ed');
-    (avatar.ring.material as THREE.MeshBasicMaterial).opacity = own ? 0.92 : 0.36;
-    avatar.ring.scale.setScalar(own ? 1.1 : 0.88);
-  }
-
-  private removeAvatar(avatar: Avatar): void {
-    this.scene.remove(avatar.group, avatar.line, avatar.bobber);
-    avatar.group.traverse((object) => {
-      const mesh = object as THREE.Mesh;
-      if (mesh.geometry) {
-        mesh.geometry.dispose();
-      }
+      opacity: 0.8,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
     });
-    avatar.line.geometry.dispose();
-    avatar.bobber.geometry.dispose();
-    if (avatar.label.material.map) {
-      avatar.label.material.map.dispose();
-    }
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.34, 0.43, 40), this.chargeMarkerMaterial);
+    ring.rotation.x = -Math.PI / 2;
+    const dot = new THREE.Mesh(new THREE.CircleGeometry(0.06, 12), this.chargeMarkerMaterial);
+    dot.rotation.x = -Math.PI / 2;
+    this.chargeMarker.add(ring, dot);
+    this.chargeMarker.visible = false;
+    this.scene.add(this.chargeMarker);
   }
 
-  private animateAvatar(avatar: Avatar, time: number, delta: number): void {
-    const phase = avatar.phase;
-    const seed = (avatar.userId % 97) * 0.31;
-    let targetRotation = -0.88 + Math.sin(time * 0.9 + seed) * 0.022;
-    if (phase === 'casting') {
-      targetRotation = -1.07 + Math.sin(time * 1.9 + seed) * 0.03;
-    } else if (phase === 'bite') {
-      targetRotation = -1.14 + Math.sin(time * 17 + seed) * 0.028;
-    } else if (phase === 'fighting') {
-      targetRotation = -1.23 + Math.sin(time * 9 + seed) * 0.06;
-    }
-    avatar.rodPivot.rotation.x += (targetRotation - avatar.rodPivot.rotation.x) * Math.min(1, delta * 10);
-    avatar.rodPivot.rotation.z = -0.11 + Math.sin(time * 1.6 + seed) * 0.018;
-    avatar.group.position.y = avatar.baseY + (phase === 'idle' ? Math.sin(time * 1.6 + seed) * 0.012 : 0);
-    avatar.group.rotation.z = phase === 'fighting' ? Math.sin(time * 6 + seed) * 0.025 : 0;
+  private updateRodPose(delta: number): void {
+    const time = this.elapsed;
+    let targetX = ROD_BASE_X + Math.sin(time * 1.05) * 0.018;
+    let targetZ = 0.11 + Math.sin(time * 0.8) * 0.01;
+    let targetY = ROD_BASE_Y;
 
-    const visible = phase !== 'idle';
-    avatar.line.visible = visible;
-    avatar.bobber.visible = visible;
-    if (!visible) {
+    if (this.charging) {
+      const eased = Math.pow(this.chargePower, 0.8);
+      targetX = THREE.MathUtils.lerp(ROD_BASE_X, -0.54, eased) + Math.sin(time * 10) * 0.012 * this.chargePower;
+      targetZ = 0.11 + eased * 0.22;
+    } else if (this.bobberMode === 'bite') {
+      targetX = -1.07 + Math.sin(time * 18) * 0.035;
+      targetZ = 0.11 + Math.sin(time * 15) * 0.03;
+      targetY -= 0.01;
+    } else if (this.bobberMode === 'fighting') {
+      const shake = Math.sin(time * (this.reeling ? 15 : 8)) * (this.reeling ? 0.04 : 0.025);
+      targetX = -1.04 + shake;
+      targetZ = 0.11 + Math.sin(time * 6.3) * 0.06 + (this.reeling ? 0.08 : 0);
+    } else if (this.bobberMode === 'flying' || (this.elapsed - this.castReleaseAt) < 0.36) {
+      targetX = -1.52 + Math.sin(time * 12) * 0.012;
+      targetZ = -0.02;
+    }
+
+    const alpha = 1 - Math.exp(-delta * (this.charging ? 11 : 9));
+    this.rodRig.rotation.x += (targetX - this.rodRig.rotation.x) * alpha;
+    this.rodRig.rotation.z += (targetZ - this.rodRig.rotation.z) * alpha;
+    this.rodRig.position.y += (targetY - this.rodRig.position.y) * alpha;
+  }
+
+  private updateBobberAndLine(): void {
+    if (this.bobberMode === 'idle') {
+      this.bobber.visible = false;
+      this.fishLine.visible = false;
       return;
     }
-    let bobberX = avatar.bobberX;
-    let bobberY = 0.11;
-    let bobberZ = avatar.bobberZ;
-    if (phase === 'casting') {
-      bobberY += Math.sin(time * 2.2 + seed) * 0.026;
-    } else if (phase === 'bite') {
-      bobberY = -0.035 + Math.abs(Math.sin(time * 10.5 + seed)) * 0.1;
-      bobberX += Math.sin(time * 22 + seed) * 0.05;
-    } else if (phase === 'fighting') {
-      bobberX += Math.sin(time * 5.2 + seed) * 0.36;
-      bobberZ += Math.cos(time * 3.5 + seed) * 0.18;
-      bobberY = 0.075 + Math.sin(time * 8.5 + seed) * 0.04;
+    const time = this.elapsed;
+    let bx = this.bobberTarget.x;
+    let by = 0.085;
+    let bz = this.bobberTarget.z;
+
+    if (this.bobberMode === 'flying') {
+      const fraction = clamp((this.elapsed - this.flightStartedAt) / Math.max(0.01, this.flightDurationSec), 0, 1);
+      const eased = fraction * fraction * (3 - 2 * fraction);
+      this.tmpB.lerpVectors(this.bobberStart, this.bobberTarget, eased);
+      this.tmpB.y += Math.sin(fraction * Math.PI) * (0.9 + this.chargePower * 1.8);
+      this.bobber.position.copy(this.tmpB);
+      this.bobber.rotation.z = Math.sin(fraction * Math.PI) * 1.4;
+      if (fraction >= 1) {
+        this.bobberMode = 'waiting';
+      }
+    } else if (this.bobberMode === 'waiting') {
+      bx += Math.sin(time * 1.3 + this.castReleaseAt) * 0.018;
+      by = 0.085 + Math.sin(time * 2.2) * 0.022;
+      this.bobber.position.set(bx, by, bz);
+      this.bobber.rotation.z = Math.sin(time * 1.8) * 0.06;
+    } else if (this.bobberMode === 'bite') {
+      bx += Math.sin(time * 23) * 0.045;
+      bz += Math.cos(time * 17) * 0.025;
+      by = -0.02 + Math.abs(Math.sin(time * 11)) * 0.1;
+      this.bobber.position.set(bx, by, bz);
+      this.bobber.rotation.z = Math.sin(time * 12) * 0.18;
+    } else if (this.bobberMode === 'fighting') {
+      const amplitude = 0.15 + this.chargePower * 0.17;
+      bx += Math.sin(time * 6.1) * amplitude;
+      bz += Math.cos(time * 4.4) * amplitude * 0.65;
+      by = 0.075 + Math.sin(time * 10) * 0.032;
+      this.bobber.position.set(bx, by, bz);
+      this.bobber.rotation.z = Math.sin(time * 7) * 0.35;
     }
-    avatar.bobber.position.set(bobberX, bobberY, bobberZ);
-    avatar.bobber.rotation.z = Math.sin(time * 4 + seed) * 0.3;
-    avatar.rodTip.getWorldPosition(this.tmpA);
-    const positions = avatar.line.geometry.attributes.position as THREE.BufferAttribute;
-    positions.setXYZ(0, this.tmpA.x, this.tmpA.y, this.tmpA.z);
-    positions.setXYZ(1, bobberX, bobberY, bobberZ);
+
+    this.bobber.visible = true;
+    this.fishLine.visible = true;
+    const tip = this.rodTip.getWorldPosition(this.tmpA);
+    const positions = this.fishLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+    positions.setXYZ(0, tip.x, tip.y, tip.z);
+    positions.setXYZ(1, this.bobber.position.x, this.bobber.position.y, this.bobber.position.z);
     positions.needsUpdate = true;
-    avatar.line.geometry.computeBoundingSphere();
+    this.fishLine.geometry.computeBoundingSphere();
   }
 
   // -------------------------------------------------------------------
-  // Optional MiniMax GLB replacement via manifest
+  // Optional MiniMax GLB replacement via manifest (whole spot environments)
   // -------------------------------------------------------------------
 
   private async loadCustomAssets(): Promise<void> {
@@ -1046,7 +1080,7 @@ export class HarborScene {
       }
       const loader = new GLTFLoader();
       for (const entry of models) {
-        if (!entry.file || (entry.slot !== 'spot' && entry.slot !== 'avatar')) {
+        if (!entry.file || entry.slot !== 'spot') {
           continue;
         }
         const url = new URL(entry.file, manifestUrl).toString();
@@ -1064,78 +1098,33 @@ export class HarborScene {
   }
 
   private applyCustomModel(entry: ManifestModel, model: THREE.Group): void {
-    if (entry.slot === 'spot') {
-      const environment = entry.id ? this.environments.get(entry.id) : undefined;
-      if (!environment) {
-        console.warn(`自定义钓场模型引用了未知的 spot id：${entry.id}`);
-        return;
-      }
-      model.scale.setScalar(entry.scale ?? 1);
-      model.position.set(...(entry.position ?? [0, 0, 0]));
-      model.rotation.y = entry.rotationY ?? 0;
-      environment.custom.add(model);
-      environment.placeholder.visible = entry.replacePlaceholder === false;
+    const environment = entry.id ? this.environments.get(entry.id) : undefined;
+    if (!environment) {
+      console.warn(`自定义钓场模型引用了未知的 spot id：${entry.id}`);
       return;
     }
-
-    this.avatarTemplate = model;
-    this.avatarScale = entry.scale ?? 0.9;
-    this.avatarOffset.set(...(entry.position ?? [0, 0, 0]));
-    this.avatarRotationY = entry.rotationY ?? 0;
-    for (const avatar of this.avatars.values()) {
-      this.attachCustomAvatar(avatar);
-    }
-  }
-
-  private attachCustomAvatar(avatar: Avatar): void {
-    if (!this.avatarTemplate || avatar.customAvatarAttached) {
-      return;
-    }
-    avatar.modelRoot.clear();
-    const clone = this.avatarTemplate.clone(true);
-    clone.scale.setScalar(this.avatarScale);
-    clone.position.copy(this.avatarOffset);
-    clone.rotation.y = this.avatarRotationY;
-    avatar.modelRoot.add(clone);
-    avatar.placeholderRoot.visible = false;
-    avatar.rodPivot.visible = false;
-    avatar.customAvatarAttached = true;
+    model.scale.setScalar(entry.scale ?? 1);
+    model.position.set(...(entry.position ?? [0, 0, 0]));
+    model.rotation.y = entry.rotationY ?? 0;
+    environment.custom.add(model);
+    environment.placeholder.visible = entry.replacePlaceholder === false;
   }
 
   // -------------------------------------------------------------------
   // Resize and render loop
   // -------------------------------------------------------------------
 
-  private updateCamera(): void {
-    const width = this.container.clientWidth || window.innerWidth;
-    const height = this.container.clientHeight || window.innerHeight;
-    const aspect = width / Math.max(1, height);
-    const fov = aspect < 0.9 ? 50 : 42;
-    this.camera.aspect = aspect;
-    this.camera.fov = fov;
-
-    // Keep a small group large on portrait screens while still fitting a full room of
-    // twelve when necessary. Without this, a fixed wide camera makes solo play tiny.
-    const count = Math.max(1, this.avatarOrder.length);
-    const spacing = count <= 4 ? 1.75 : count <= 8 ? 1.45 : 1.18;
-    const groupWidth = count <= 1 ? 4.6 : (count - 1) * spacing + 3.4;
-    const halfWidth = Math.max(2.25, groupWidth / 2 + 0.5);
-    const fitDistance = halfWidth / (Math.tan(THREE.MathUtils.degToRad(fov / 2)) * aspect);
-    const targetY = 1.55;
-    const targetZ = -2.8;
-    const baseZ = 11.8;
-    const baseY = 4.05;
-    const z = Math.max(baseZ, fitDistance + targetZ);
-    const ratio = z / baseZ;
-    this.camera.position.set(0, targetY + (baseY - targetY) * Math.pow(ratio, 0.85), z);
-    this.camera.lookAt(0, targetY, targetZ);
-    this.camera.updateProjectionMatrix();
-  }
-
   private readonly handleResize = (): void => {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
-    this.updateCamera();
+    const aspect = width / Math.max(1, height);
+    this.camera.aspect = aspect;
+    this.camera.fov = aspect < 0.9 ? (this.mode === 'spot' ? 64 : 48) : (this.mode === 'spot' ? 55 : 42);
+    if (this.mode === 'lobby') {
+      this.camera.position.set(0, 4.05, 11.8);
+      this.camera.lookAt(0, 1.55, -2.8);
+    }
+    this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
     this.renderer.setSize(width, height, false);
   };
@@ -1150,9 +1139,16 @@ export class HarborScene {
     this.updateLook(delta);
     this.updateWater(this.elapsed);
     this.updateJumpers(this.elapsed);
-    for (const avatar of this.avatars.values()) {
-      this.animateAvatar(avatar, this.elapsed, delta);
+
+    if (this.mode === 'spot') {
+      this.updateRodPose(delta);
+      this.updateBobberAndLine();
+      if (this.charging) {
+        const scale = 1 + this.chargePower * 0.28 + Math.sin(this.elapsed * 5) * 0.035;
+        this.chargeMarker.scale.setScalar(scale);
+      }
     }
+
     this.renderer.render(this.scene, this.camera);
     requestAnimationFrame(this.frame);
   };

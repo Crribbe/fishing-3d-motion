@@ -5,41 +5,31 @@ import {
   SLOT_ENGLISH,
   SLOT_ICONS,
   SLOT_LABELS,
+  type AnglerDirectory,
+  type AnglerSummary,
   type AuthResult,
   type Catalog,
   type CaughtMessage,
-  type ChatEntry,
-  type FeedEntry,
   type Fish,
   type ItemDef,
   type ModalState,
   type Player,
   type Rarity,
   type RarityInfo,
-  type RoomPlayer,
-  type RoomState,
-  type RoomSummary,
-  type SidebarTab,
   type Slot,
-  type ToastOptions,
 } from './types';
 
 // ---------------------------------------------------------------------------
-// Constants and small utilities
+// Constants, formatting and tiny DOM helpers
 // ---------------------------------------------------------------------------
 
 const TOKEN_KEY = 'tideharbor.token';
-const QUICK_PHRASES = ['大家好，一起把鱼潮拉满！', '这竿有大家伙！', '手滑了，鱼跑了…', '今天运气不错！'];
+/** Reference swing amplitude (CSS pixels of accumulated pointer displacement) for 100%. */
+const FULL_SWING_REFERENCE_PX = 320;
 const AVATAR_COLORS = [
   '#ffcf83', '#80dfcc', '#ffb099', '#c6b1f4', '#9fd2ff', '#ffb8d2',
   '#cbdc8e', '#ffd76f', '#8ed6a6', '#ffa77a', '#95c7ff', '#e6a6ff',
 ];
-const PHASE_LABELS: Record<string, string> = {
-  idle: '空闲',
-  casting: '等咬钩',
-  bite: '咬钩啦',
-  fighting: '收线中',
-};
 const RARITY_FALLBACK: Record<Rarity, { label: string; color: string }> = {
   COMMON: { label: '普通', color: '#a9c2cd' },
   UNCOMMON: { label: '精良', color: '#51d2ad' },
@@ -48,39 +38,18 @@ const RARITY_FALLBACK: Record<Rarity, { label: string; color: string }> = {
   LEGENDARY: { label: '传说', color: '#ffc659' },
 };
 const RARITY_EN: Record<Rarity, string> = {
-  COMMON: 'COMMON',
-  UNCOMMON: 'UNCOMMON',
-  RARE: 'RARE',
-  EPIC: 'EPIC',
-  LEGENDARY: 'LEGENDARY',
+  COMMON: 'COMMON', UNCOMMON: 'UNCOMMON', RARE: 'RARE', EPIC: 'EPIC', LEGENDARY: 'LEGENDARY',
 };
+const LEVEL_TITLES = ['初来乍到', '码头新星', '浅湾舵手', '远投好手', '深海猎手', '潮汐名家', '传说渔夫'];
 
 type AuthMode = 'login' | 'register';
 type SocketStatus = 'connecting' | 'open' | 'reconnecting';
-type Tone = NonNullable<ToastOptions['tone']>;
+type Tone = 'info' | 'success' | 'warn' | 'error';
+type FishingPhase = 'IDLE' | 'CASTING' | 'BITE' | 'FIGHTING';
 
 interface Incoming {
   type: string;
   [key: string]: any;
-}
-
-interface LobbyInfo {
-  onlineCount: number;
-  rooms: RoomSummary[];
-  leaderboard: {
-    catches: LeaderboardRow[];
-    biggest: LeaderboardRow[];
-    playTime: LeaderboardRow[];
-  };
-}
-
-interface LeaderboardRow {
-  rank: number;
-  userId: number;
-  username: string;
-  totalCatches: number;
-  biggestWeightG: number;
-  playTimeSeconds: number;
 }
 
 interface LocalFight {
@@ -90,29 +59,46 @@ interface LocalFight {
   reeling: boolean;
 }
 
+interface GestureState {
+  active: boolean;
+  sumX: number;
+  sumY: number;
+  peakPx: number;
+  power: number;
+}
+
+interface LastCast {
+  powerPermille: number;
+  distanceMeters: number;
+  rarityBonus: number;
+}
+
 interface AppState {
   token: string | null;
   player: Player | null;
   catalog: Catalog | null;
-  lobby: LobbyInfo | null;
-  room: RoomState | null;
-  phase: 'IDLE' | 'CASTING' | 'BITE' | 'FIGHTING';
+  anglers: AnglerDirectory | null;
+  anglersLoaded: boolean;
+  spotId: string | null;
+  phase: FishingPhase;
   castEndsAtMs: number;
   biteDeadlineAtMs: number;
   readyAtMs: number;
   fighting: LocalFight | null;
   holding: boolean;
   pendingAction: 'CAST' | 'STRIKE' | null;
+  gesture: GestureState | null;
+  lastGesturePower: number;
+  lastCast: LastCast | null;
   modal: ModalState;
   catchResult: CaughtMessage | null;
-  sidebarOpen: boolean;
-  sidebarTab: SidebarTab;
-  chatUnread: number;
   authMode: AuthMode;
   authBusy: boolean;
   playTimeRunning: boolean;
   playTimeSyncPerf: number;
   clockOffsetMs: number;
+  pointerLocked: boolean;
+  spotEngaged: boolean;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -124,11 +110,7 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 const ESC_MAP: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 };
 
 function esc(value: unknown): string {
@@ -139,6 +121,10 @@ const intFormatter = new Intl.NumberFormat('zh-CN');
 
 function formatInt(value: number): string {
   return intFormatter.format(Math.max(0, Math.round(value)));
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
 }
 
 function formatWeightGrams(grams: number): string {
@@ -170,18 +156,6 @@ function formatDurationText(totalSeconds: number): string {
   return `${seconds} 秒`;
 }
 
-function formatMessageTime(timestampMs: number): string {
-  const date = new Date(timestampMs);
-  if (Number.isNaN(date.getTime())) {
-    return '';
-  }
-  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-}
-
-function formatDurationShort(ms: number): string {
-  return `${(Math.max(0, ms) / 1000).toFixed(1)} 秒`;
-}
-
 function hexToRgba(hex: string, alpha: number): string {
   const normalized = hex.replace('#', '');
   const full = normalized.length === 3
@@ -208,6 +182,10 @@ function avatarColor(name: string): string {
 
 function firstCharacter(name: string): string {
   return Array.from(name.trim())[0]?.toUpperCase() ?? '渔';
+}
+
+function anglerTitle(level: number): string {
+  return LEVEL_TITLES[Math.min(LEVEL_TITLES.length - 1, Math.max(0, level - 1))];
 }
 
 function setText(element: HTMLElement | null, text: string): void {
@@ -244,8 +222,9 @@ const state: AppState = {
   token: null,
   player: null,
   catalog: null,
-  lobby: null,
-  room: null,
+  anglers: null,
+  anglersLoaded: false,
+  spotId: null,
   phase: 'IDLE',
   castEndsAtMs: 0,
   biteDeadlineAtMs: 0,
@@ -253,23 +232,25 @@ const state: AppState = {
   fighting: null,
   holding: false,
   pendingAction: null,
-  modal: { kind: null, shopFilter: 'ROD', leaderboardTab: 'catches' },
+  gesture: null,
+  lastGesturePower: 0,
+  lastCast: null,
+  modal: { kind: null, shopFilter: 'ROD' },
   catchResult: null,
-  sidebarOpen: false,
-  sidebarTab: 'activity',
-  chatUnread: 0,
   authMode: 'login',
   authBusy: false,
   playTimeRunning: false,
   playTimeSyncPerf: performance.now(),
   clockOffsetMs: 0,
+  pointerLocked: false,
+  spotEngaged: false,
 };
 
 let socket!: GameSocket;
-let suppressClickUntil = 0;
+let lastTimePaint = 0;
 let lastSpotsFingerprint = '';
 let lastAsideFingerprint = '';
-let lastTimePaint = 0;
+let anglersRequestGeneration = 0;
 
 const scene = new HarborScene(byId('scene-root'));
 
@@ -285,6 +266,25 @@ function currentPlayTimeSeconds(): number {
     ? Math.floor(Math.max(0, performance.now() - state.playTimeSyncPerf) / 1000)
     : 0;
   return state.player.playTimeSeconds + live;
+}
+
+function minSwingPower(): number {
+  const catalog = state.catalog;
+  return catalog ? catalog.castMinPowerPermille / 1000 : 0.12;
+}
+
+function distanceForPower(power: number): number {
+  const catalog = state.catalog;
+  if (!catalog) {
+    return 0;
+  }
+  return catalog.castMinDistanceMeters + clamp(power, 0, 1)
+    * (catalog.castMaxDistanceMeters - catalog.castMinDistanceMeters);
+}
+
+function rarityBonusForPower(power: number): number {
+  const catalog = state.catalog;
+  return catalog ? clamp(power, 0, 1) * catalog.castRareBonusMax : 0;
 }
 
 interface SocketListeners {
@@ -407,7 +407,7 @@ class GameSocket {
 }
 
 // ---------------------------------------------------------------------------
-// Shared data helpers and templates
+// Static data helpers and icons
 // ---------------------------------------------------------------------------
 
 function rarityInfo(rarity: Rarity): RarityInfo {
@@ -416,7 +416,7 @@ function rarityInfo(rarity: Rarity): RarityInfo {
     return found;
   }
   const fallback = RARITY_FALLBACK[rarity] ?? RARITY_FALLBACK.COMMON;
-  return { id: rarity, label: fallback.label, color: fallback.color, baseWeight: 0, tideEnergy: 0 };
+  return { id: rarity, label: fallback.label, color: fallback.color, baseWeight: 0 };
 }
 
 function itemById(id: string): ItemDef | undefined {
@@ -450,119 +450,20 @@ function hydrateStaticIcons(): void {
   });
 }
 
-function raritySpan(rarity: Rarity, prefix = ''): string {
-  const info = rarityInfo(rarity);
-  return `<span class="rarity-inline" style="--rarity-color:${esc(info.color)}">${esc(prefix)}${esc(info.label)}</span>`;
+function anglerGearText(angler: AnglerSummary): string {
+  return [itemById(angler.rodId)?.name, itemById(angler.lineId)?.name, itemById(angler.baitId)?.name]
+    .filter(Boolean)
+    .join(' · ') || '还没有整理过钓具';
 }
 
-function buildSpotCards(): string {
-  const { player, lobby, catalog } = state;
-  if (!player || !lobby || !catalog) {
-    return '';
-  }
-  return catalog.spots.map((spot, index) => {
-    const summary = lobby.rooms.find((room) => room.id === spot.id);
-    const occupancy = summary?.occupancy ?? 0;
-    const capacity = summary?.capacity ?? 12;
-    const locked = player.totalCatches < spot.minCatches;
-    const full = !locked && occupancy >= capacity;
-    const emblem = spot.id === 'dawn_pier' ? '⚓' : spot.id === 'coral_bay' ? '🐠' : spot.id === 'abyss_bay' ? '🐋' : '✦';
-    const badge = locked
-      ? `<span class="spot-badge spot-badge-lock">${icon('lock')}累计 ${spot.minCatches} 条解锁</span>`
-      : '<span class="spot-badge spot-badge-open">已解锁</span>';
-    let actionButton = '';
-    if (locked) {
-      actionButton = `<button class="btn spot-enter" type="button" disabled>${icon('lock')}<span>尚未解锁</span></button>`;
-    } else if (full) {
-      actionButton = `<button class="btn spot-enter" type="button" disabled>${icon('users')}<span>已满员</span></button>`;
-    } else {
-      actionButton = `<button class="btn btn-primary spot-enter" type="button" data-action="enter-room" data-room-id="${esc(spot.id)}"><span>进入钓场</span>${icon('arrowRight')}</button>`;
-    }
-    const fishCount = spot.fish.length;
-    return `<article class="spot-card spot-${esc(spot.id)}${locked ? ' is-locked' : ''}" data-spot="${esc(spot.id)}">
-      <div class="spot-info">
-        <div class="spot-topline">
-          <span class="spot-index">0${index + 1} / ${esc(spot.englishName)}</span>
-          ${badge}
-        </div>
-        <h3 class="spot-name">${esc(spot.name)}</h3>
-        <p class="spot-tagline">${esc(spot.tagline)}</p>
-        <p class="spot-desc">${esc(spot.description)}</p>
-        <div class="spot-foot">
-          <div class="spot-meta">
-            <span><b>${fishCount}</b> 种鱼</span>
-            <span>稀有加成 <b>+${Math.round(spot.rareBonus * 100)}%</b></span>
-            <span>当前 <b>${occupancy}/${capacity}</b> 人</span>
-          </div>
-          ${actionButton}
-        </div>
-      </div>
-      <div class="spot-art" aria-hidden="true">
-        <span class="spot-horizon"></span>
-        <span class="spot-wave spot-wave-1"></span>
-        <span class="spot-wave spot-wave-2"></span>
-        <span class="spot-emblem">${emblem}</span>
-        <span class="spot-art-label">${esc(spot.englishName)}</span>
-        ${locked ? `<div class="spot-lock-cover">${icon('lock')}累计 ${spot.minCatches} 条解锁</div>` : ''}
-      </div>
-    </article>`;
-  }).join('');
+function otherAnglers(): AnglerSummary[] {
+  const me = state.player?.id;
+  return (state.anglers?.anglers ?? []).filter((angler) => angler.userId !== me);
 }
 
-function buildLobbyAside(): string {
-  const { player, lobby, catalog } = state;
-  if (!player || !lobby || !catalog) {
-    return '';
-  }
-  const rod = itemById(player.equipment.rodId);
-  const line = itemById(player.equipment.lineId);
-  const bait = itemById(player.equipment.baitId);
-  const loadoutRows = [
-    { slot: 'ROD' as const, item: rod, bonus: `收线 ×${(rod?.power ?? 1).toFixed(2)}` },
-    { slot: 'LINE' as const, item: line, bonus: `稳定 +${Math.round((line?.stability ?? 0) * 100)}%` },
-    { slot: 'BAIT' as const, item: bait, bonus: `诱鱼 ×${(bait?.biteSpeed ?? 1).toFixed(2)}` },
-  ].map(({ slot, item, bonus }) => `<div class="loadout-row">
-      <span class="loadout-glyph" aria-hidden="true">${slotIcon(slot)}</span>
-      <div><small>${SLOT_ENGLISH[slot]} · ${SLOT_LABELS[slot]}</small><strong>${esc(item?.name ?? '未装备')}</strong></div>
-      <span class="loadout-bonus">${bonus}</span>
-    </div>`).join('');
-
-  const pulseRooms = lobby.rooms.map((summary) => {
-    const spot = spotById(summary.id);
-    const pct = Math.min(100, Math.round((summary.occupancy / Math.max(1, summary.capacity)) * 100));
-    return `<div class="pulse-room-row"><span>${esc(spot?.name ?? summary.id)}</span><div class="pulse-room-track"><div class="pulse-room-fill" style="width:${pct}%"></div></div><b>${summary.occupancy}/${summary.capacity}</b></div>`;
-  }).join('');
-
-  const topThree = lobby.leaderboard.catches.slice(0, 3);
-  const topThreeHtml = topThree.length
-    ? topThree.map((entry) => `<div class="top-row">
-        <span class="top-rank">${entry.rank}</span>
-        <span class="top-avatar" style="--avatar-color:${avatarColor(entry.username)}" aria-hidden="true">${esc(firstCharacter(entry.username))}</span>
-        <span class="top-name">${esc(entry.username)}</span>
-        <span class="top-metric">${entry.totalCatches} 条</span>
-      </div>`).join('')
-    : '<div class="empty-state">榜单还在等第一位钓手。<br/>你的第一竿，或许就是故事的开头。</div>';
-
-  const copy = lobby.onlineCount > 1
-    ? `此刻有 <b>${lobby.onlineCount}</b> 位渔夫在港内或海上。找一片热闹的水域，一起把鱼潮拉满。`
-    : '渔港此刻很安静。挑一片喜欢的水域下竿，或许下一位渔夫就会循着水花而来。';
-
-  return `<section class="panel" aria-labelledby="panel-pulse-title">
-      <div class="panel-head"><div><span class="mini-label">HARBOR PULSE</span><h3 id="panel-pulse-title">此刻的渔港</h3></div></div>
-      <div class="pulse-number-row"><strong class="pulse-number">${lobby.onlineCount}</strong><span class="pulse-unit">位渔夫在线</span></div>
-      <p class="pulse-copy">${copy}</p>
-      <div class="pulse-rooms">${pulseRooms}</div>
-    </section>
-    <section class="panel" aria-labelledby="panel-loadout-title">
-      <div class="panel-head"><div><span class="mini-label">MY TACKLE</span><h3 id="panel-loadout-title">我的钓具</h3></div><button class="panel-link" type="button" data-action="open-shop">整理装备</button></div>
-      <div class="loadout-rows">${loadoutRows}</div>
-      <button class="btn btn-ghost btn-block" type="button" data-action="open-shop"><span>打开渔具工坊</span>${icon('arrowRight')}</button>
-    </section>
-    <section class="panel" aria-labelledby="panel-top-title">
-      <div class="panel-head"><div><span class="mini-label">TOP ANGLERS</span><h3 id="panel-top-title">渔获风云榜</h3></div><button class="panel-link" type="button" data-action="open-leaderboard">完整榜单</button></div>
-      <div class="top-three">${topThreeHtml}</div>
-    </section>`;
-}
+// ---------------------------------------------------------------------------
+// Header, lobby and progress
+// ---------------------------------------------------------------------------
 
 function renderHeader(): void {
   const player = state.player;
@@ -586,9 +487,128 @@ function updateTimeDisplay(now = performance.now()): void {
   setText(byId('stat-time'), formatClock(currentPlayTimeSeconds()));
 }
 
+function buildSpotCards(): string {
+  const { player, catalog } = state;
+  if (!player || !catalog) {
+    return '';
+  }
+  return catalog.spots.map((spot, index) => {
+    const locked = player.totalCatches < spot.minCatches;
+    const emblem = spot.id === 'dawn_pier' ? '⚓' : spot.id === 'coral_bay' ? '🐠' : spot.id === 'abyss_bay' ? '🐋' : '✦';
+    const badge = locked
+      ? `<span class="spot-badge spot-badge-lock">${icon('lock')}累计 ${spot.minCatches} 条解锁</span>`
+      : '<span class="spot-badge spot-badge-open">已解锁</span>';
+    const actionButton = locked
+      ? `<button class="btn spot-enter" type="button" disabled>${icon('lock')}<span>尚未解锁</span></button>`
+      : `<button class="btn btn-primary spot-enter" type="button" data-action="enter-spot" data-spot-id="${esc(spot.id)}"><span>进入第一视角</span>${icon('arrowRight')}</button>`;
+    return `<article class="spot-card spot-${esc(spot.id)}${locked ? ' is-locked' : ''}" data-spot="${esc(spot.id)}">
+      <div class="spot-info">
+        <div class="spot-topline">
+          <span class="spot-index">0${index + 1} / ${esc(spot.englishName)}</span>
+          ${badge}
+        </div>
+        <h3 class="spot-name">${esc(spot.name)}</h3>
+        <p class="spot-tagline">${esc(spot.tagline)}</p>
+        <p class="spot-desc">${esc(spot.description)}</p>
+        <div class="spot-foot">
+          <div class="spot-meta">
+            <span><b>${spot.fish.length}</b> 种鱼</span>
+            <span>场所稀有加成 <b>+${Math.round(spot.rareBonus * 100)}%</b></span>
+            <span>第一人称 · 鼠标挥竿</span>
+          </div>
+          ${actionButton}
+        </div>
+      </div>
+      <div class="spot-art" aria-hidden="true">
+        <span class="spot-horizon"></span>
+        <span class="spot-wave spot-wave-1"></span>
+        <span class="spot-wave spot-wave-2"></span>
+        <span class="spot-emblem">${emblem}</span>
+        <span class="spot-art-label">${esc(spot.englishName)}</span>
+        ${locked ? `<div class="spot-lock-cover">${icon('lock')}累计 ${spot.minCatches} 条解锁</div>` : ''}
+      </div>
+    </article>`;
+  }).join('');
+}
+
+function buildFellowPreview(): string {
+  const loaded = state.anglersLoaded;
+  const total = state.anglers?.totalAnglers ?? 0;
+  const others = otherAnglers().slice(0, 3);
+  let content: string;
+  if (!loaded) {
+    content = '<div class="empty-state">正在翻阅渔夫名录…</div>';
+  } else if (others.length === 0) {
+    content = '<div class="empty-state">还没有其他渔夫留下垂钓档案。<br/>你可以先甩出今天的第一竿。</div>';
+  } else {
+    content = `<div class="fellow-list">${others.map((angler) => `<div class="fellow-row">
+      <span class="top-avatar" style="--avatar-color:${avatarColor(angler.username)}" aria-hidden="true">${esc(firstCharacter(angler.username))}</span>
+      <div class="fellow-main">
+        <div class="fellow-name"><span>${esc(angler.username)}</span><span class="fellow-level">Lv.${angler.level} ${esc(anglerTitle(angler.level))}</span></div>
+        <div class="fellow-meta">用时 ${formatClock(angler.playTimeSeconds)} · 图鉴 ${angler.discoveredFish}/17 · 解锁 ${angler.unlockedSpots}/3</div>
+      </div>
+      <span class="fellow-catches">${angler.totalCatches} 条</span>
+    </div>`).join('')}</div>`;
+  }
+  return `<div class="panel-head"><div><span class="mini-label">FELLOW ANGLERS</span><h3 id="panel-fellow-title">同海渔友</h3></div><button class="panel-link" type="button" data-action="open-anglers">完整名录</button></div>
+    ${content}
+    <button class="btn btn-ghost btn-block fellow-all-button" type="button" data-action="open-anglers"><span>查看全部渔夫${total > 0 ? ` · ${total} 位` : ''}</span>${icon('arrowRight')}</button>`;
+}
+
+function buildLobbyAside(): string {
+  const { player, catalog } = state;
+  if (!player || !catalog) {
+    return '';
+  }
+  const level = 1 + Math.floor(player.totalCatches / 5);
+  const progressInLevel = player.totalCatches % 5;
+  const levelPercent = Math.round((progressInLevel / 5) * 100);
+  const nextNeed = 5 - progressInLevel;
+  const self = state.anglers?.anglers.find((angler) => angler.userId === player.id);
+  const discoveredFish = self?.discoveredFish;
+  const unlockedSpots = self?.unlockedSpots ?? catalog.spots.filter((spot) => player.totalCatches >= spot.minCatches).length;
+  const biggest = player.biggestWeightG > 0 ? formatWeightGrams(player.biggestWeightG) : '—';
+
+  const rod = itemById(player.equipment.rodId);
+  const line = itemById(player.equipment.lineId);
+  const bait = itemById(player.equipment.baitId);
+  const loadoutRows = [
+    { slot: 'ROD' as const, item: rod, bonus: `收线 ×${(rod?.power ?? 1).toFixed(2)}` },
+    { slot: 'LINE' as const, item: line, bonus: `稳定 +${Math.round((line?.stability ?? 0) * 100)}%` },
+    { slot: 'BAIT' as const, item: bait, bonus: `诱鱼 ×${(bait?.biteSpeed ?? 1).toFixed(2)}` },
+  ].map(({ slot, item, bonus }) => `<div class="loadout-row">
+      <span class="loadout-glyph" aria-hidden="true">${slotIcon(slot)}</span>
+      <div><small>${SLOT_ENGLISH[slot]} · ${SLOT_LABELS[slot]}</small><strong>${esc(item?.name ?? '未装备')}</strong></div>
+      <span class="loadout-bonus">${bonus}</span>
+    </div>`).join('');
+
+  return `<section class="panel voyage-panel" aria-labelledby="panel-voyage-title">
+      <div class="panel-head"><div><span class="mini-label">MY VOYAGE</span><h3 id="panel-voyage-title">我的航程</h3></div><span class="voyage-level-badge">Lv.${level}</span></div>
+      <div class="voyage-headline">
+        <strong class="voyage-level">${level}</strong>
+        <div><span class="voyage-title">${esc(anglerTitle(level))}</span><p>再钓 <b>${nextNeed}</b> 条鱼升到 Lv.${level + 1}</p></div>
+      </div>
+      <div class="voyage-track" role="progressbar" aria-label="升级进度" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${progressInLevel}"><div class="voyage-fill" style="width:${levelPercent}%"></div></div>
+      <div class="voyage-stats">
+        <div><small>累计渔获</small><strong>${formatInt(player.totalCatches)} 条</strong></div>
+        <div><small>图鉴进度</small><strong>${discoveredFish === undefined ? '—' : `${discoveredFish}/17`}</strong></div>
+        <div><small>已解锁海域</small><strong>${unlockedSpots}/3</strong></div>
+        <div><small>最大鱼获</small><strong>${biggest}</strong></div>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="panel-loadout-title">
+      <div class="panel-head"><div><span class="mini-label">MY TACKLE</span><h3 id="panel-loadout-title">我的钓具</h3></div><button class="panel-link" type="button" data-action="open-shop">整理装备</button></div>
+      <div class="loadout-rows">${loadoutRows}</div>
+      <button class="btn btn-ghost btn-block" type="button" data-action="open-shop"><span>打开渔具工坊</span>${icon('arrowRight')}</button>
+    </section>
+    <section class="panel" aria-labelledby="panel-fellow-title">
+      ${buildFellowPreview()}
+    </section>`;
+}
+
 function renderLobby(force = false): void {
-  const { player, catalog, lobby } = state;
-  if (!player || !catalog || !lobby) {
+  const { player, catalog, anglers } = state;
+  if (!player || !catalog) {
     return;
   }
   const next = player.totalCatches === 0
@@ -597,7 +617,6 @@ function renderLobby(force = false): void {
   byId('lobby-welcome').innerHTML = `欢迎回来，<b>${esc(player.username)}</b>。${next}`;
 
   const spotFingerprint = JSON.stringify({
-    rooms: lobby.rooms,
     username: player.username,
     totalCatches: player.totalCatches,
     biggest: player.biggestWeightG,
@@ -608,52 +627,18 @@ function renderLobby(force = false): void {
   }
 
   const asideFingerprint = JSON.stringify({
-    online: lobby.onlineCount,
-    rooms: lobby.rooms,
-    leaderboard: lobby.leaderboard,
+    anglers,
+    anglersLoaded: state.anglersLoaded,
     coins: player.coins,
     equipment: player.equipment,
     loadout: player.loadout,
+    totalCatches: player.totalCatches,
+    biggest: player.biggestWeightG,
   });
   if (force || asideFingerprint !== lastAsideFingerprint) {
     byId('lobby-aside').innerHTML = buildLobbyAside();
     lastAsideFingerprint = asideFingerprint;
   }
-}
-
-function showLobbyView(): void {
-  state.room = null;
-  resetFishingLocal();
-  state.modal.kind = null;
-  state.catchResult = null;
-  state.sidebarOpen = false;
-  state.chatUnread = 0;
-  state.readyAtMs = 0;
-  renderModal();
-  byId('lobby-view').classList.remove('is-hidden');
-  byId('room-view').classList.add('is-hidden');
-  document.body.dataset.view = 'lobby';
-  scene.showLobby();
-  lastSpotsFingerprint = '';
-  lastAsideFingerprint = '';
-  renderHeader();
-  renderLobby();
-}
-
-function resetFishingLocal(): void {
-  state.phase = 'IDLE';
-  state.castEndsAtMs = 0;
-  state.biteDeadlineAtMs = 0;
-  state.readyAtMs = 0;
-  state.fighting = null;
-  state.holding = false;
-  state.pendingAction = null;
-  scene.setOwnPhase('idle');
-}
-
-function updatePlayer(player: Player): void {
-  state.player = player;
-  state.playTimeSyncPerf = performance.now();
 }
 
 // ---------------------------------------------------------------------------
@@ -773,29 +758,44 @@ function resetToAuth(message = ''): void {
   state.token = null;
   state.player = null;
   state.catalog = null;
-  state.lobby = null;
-  state.room = null;
-  state.playTimeRunning = false;
+  state.anglers = null;
+  state.anglersLoaded = false;
+  state.spotId = null;
+  state.phase = 'IDLE';
+  state.castEndsAtMs = 0;
+  state.biteDeadlineAtMs = 0;
+  state.readyAtMs = 0;
+  state.fighting = null;
+  state.holding = false;
+  state.pendingAction = null;
+  state.gesture = null;
+  state.lastGesturePower = 0;
+  state.lastCast = null;
   state.modal.kind = null;
   state.catchResult = null;
-  state.sidebarOpen = false;
-  state.chatUnread = 0;
+  state.playTimeRunning = false;
+  state.pointerLocked = false;
+  state.spotEngaged = false;
   state.authMode = 'login';
-  resetFishingLocal();
+  scene.exitPointerLock();
+  scene.showLobby();
   renderModal();
   hideConnectionOverlay();
   byId('game-shell').classList.add('is-hidden');
   byId('auth-screen').classList.remove('is-hidden');
   document.body.dataset.view = 'auth';
-  scene.showLobby();
+  byId('lobby-view').classList.add('is-hidden');
+  byId('spot-view').classList.add('is-hidden');
   setAuthBusy(false);
   updateAuthCopy();
   byId('auth-error').textContent = message;
   byId<HTMLInputElement>('auth-password').value = '';
+  byId('reticle').classList.add('is-hidden');
 }
 
 async function handleLogout(): Promise<void> {
   const token = state.token;
+  scene.exitPointerLock();
   socket.disconnect();
   state.playTimeRunning = false;
   resetToAuth('');
@@ -813,175 +813,298 @@ async function handleLogout(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Room screen, tide, HUD and sidebar
+// Angler directory (asynchronous, pull-based, no live multiplayer)
 // ---------------------------------------------------------------------------
 
-function renderRoomChrome(): void {
-  const room = state.room;
-  if (!room) {
+async function refreshAnglers(showError = false): Promise<void> {
+  if (!state.token || !state.player) {
     return;
   }
-  const spot = spotById(room.roomId);
-  byId('room-banner').style.setProperty('--spot-accent', spot?.accentColor ?? '#ffcb73');
-  setText(byId('room-kicker'), spot?.englishName ?? room.roomId.toUpperCase());
-  setText(byId('room-title'), spot?.name ?? room.roomId);
-  byId('room-meta').innerHTML = `<span class="meta-chip">${icon('users')}${room.players.length}/${room.capacity} 位渔友</span><span class="meta-chip">${icon('sparkles')}稀有加成 +${Math.round((spot?.rareBonus ?? 0) * 100)}%</span>`;
-}
-
-function renderTide(): void {
-  const room = state.room;
-  const widget = byId('tide-widget');
-  if (!room) {
-    widget.classList.add('is-hidden');
-    widget.innerHTML = '';
-    return;
-  }
-  widget.classList.remove('is-hidden');
-  const tide = room.tide;
-  if (tide.active) {
-    widget.classList.add('is-active');
-    widget.innerHTML = `<div class="tide-topline"><span class="tide-title">${icon('sparkles')}黄金鱼潮 · 全房稀有加成</span><span id="tide-countdown" class="tide-value"></span></div><div class="tide-track"><div class="tide-fill" style="width:100%"></div></div><p class="tide-caption">潮汐能量已满，全房稀有加成 +${Math.round(tide.rareBonus * 100)}%，抓紧下竿！</p>`;
-    updateTideCountdown();
-  } else {
-    widget.classList.remove('is-active');
-    const percent = Math.max(0, Math.min(100, Math.round((tide.energy / Math.max(1, tide.threshold)) * 100)));
-    widget.innerHTML = `<div class="tide-topline"><span class="tide-title">${icon('waves')}共享潮汐能量</span><span class="tide-value">${tide.energy} / ${tide.threshold}</span></div><div class="tide-track"><div class="tide-fill" style="width:${percent}%"></div></div><p class="tide-caption">和同场渔友一起收线，能量满格后触发黄金鱼潮</p>`;
-  }
-}
-
-function updateTideCountdown(): void {
-  const room = state.room;
-  if (!room || !room.tide.active) {
-    return;
-  }
-  const element = document.getElementById('tide-countdown');
-  if (element) {
-    setText(element, `${Math.max(0, Math.ceil((room.tide.endsAtMs - serverNow()) / 1000))}s`);
-  }
-}
-
-function updateSidebarTabs(): void {
-  const activity = byId('sidebar-tab-activity');
-  const chat = byId('sidebar-tab-chat');
-  activity.classList.toggle('is-active', state.sidebarTab === 'activity');
-  chat.classList.toggle('is-active', state.sidebarTab === 'chat');
-  activity.setAttribute('aria-selected', String(state.sidebarTab === 'activity'));
-  chat.setAttribute('aria-selected', String(state.sidebarTab === 'chat'));
-}
-
-function updateSidebarVisibility(): void {
-  byId('room-sidebar').classList.toggle('is-open', state.sidebarOpen);
-  byId('chat-unread-dot').classList.toggle('is-hidden', state.chatUnread <= 0);
-  byId('sidebar-unread-dot').classList.toggle('is-hidden', state.chatUnread <= 0);
-  updateSidebarTabs();
-}
-
-function renderSidebar(): void {
-  const room = state.room;
-  const body = byId('sidebar-body');
-  if (!room || !state.player) {
-    body.innerHTML = '';
-    return;
-  }
-  const previousInput = document.getElementById('chat-input') as HTMLInputElement | null;
-  const draft = previousInput?.value ?? '';
-  const hadFocus = previousInput !== null && document.activeElement === previousInput;
-  const caret = previousInput?.selectionStart ?? draft.length;
-
-  if (state.sidebarTab === 'activity') {
-    const players = room.players.map((player: RoomPlayer) => {
-      const mine = player.userId === state.player?.id;
-      const phase = mine ? state.phase.toLowerCase() : player.phase;
-      const label = PHASE_LABELS[phase] ?? '空闲';
-      return `<div class="room-player-row">
-        <span class="player-avatar" style="--avatar-color:${avatarColor(player.username)}" aria-hidden="true">${esc(firstCharacter(player.username))}</span>
-        <span class="room-player-name">${esc(player.username)}${mine ? '<span class="room-player-self">你</span>' : ''}</span>
-        <span class="phase-chip phase-${phase}">${label}</span>
-      </div>`;
-    }).join('');
-    const feed = room.feed.slice().reverse().map(feedEntryHtml).join('');
-    body.innerHTML = `
-      <div class="sidebar-section-title"><span>同场渔友</span><span>${room.players.length} / ${room.capacity}</span></div>
-      <div class="sidebar-player-list">${players}</div>
-      <div class="sidebar-section-title"><span>房间动态</span><span>${room.feed.length} 条</span></div>
-      ${feed ? `<div class="feed-list">${feed}</div>` : '<div class="empty-state">还没有人传来渔获捷报。<br/>第一尾鱼，会是谁的呢？</div>'}`;
-    return;
-  }
-
-  const messages = room.messages.map(chatEntryHtml).join('');
-  const quickChips = QUICK_PHRASES.map((phrase, index) =>
-    `<button class="quick-chip" type="button" data-action="quick-chat" data-phrase-index="${index}">${esc(phrase)}</button>`).join('');
-  body.innerHTML = `
-    ${messages ? `<div class="chat-thread">${messages}</div>` : '<div class="empty-state chat-empty">海风正好，和同场渔友打个招呼吧。</div>'}
-    <div class="chat-quick" aria-label="快捷短语">${quickChips}</div>
-    <form id="chat-form" class="chat-form" autocomplete="off">
-      <input id="chat-input" class="chat-input" type="text" maxlength="120" placeholder="和同场渔友说点什么…" aria-label="聊天内容" />
-      <button class="btn btn-primary chat-send" type="submit" aria-label="发送聊天">${icon('send')}</button>
-    </form>`;
-  const nextInput = document.getElementById('chat-input') as HTMLInputElement | null;
-  if (nextInput) {
-    nextInput.value = draft;
-    if (hadFocus) {
-      nextInput.focus({ preventScroll: true });
-      try {
-        nextInput.setSelectionRange(caret, caret);
-      } catch {
-        // Some input types/selections are not mutable, but this is a plain text input.
-      }
+  const generation = ++anglersRequestGeneration;
+  try {
+    const directory = await api<AnglerDirectory>('/api/anglers', { cache: 'no-store' });
+    if (generation !== anglersRequestGeneration || !state.token) {
+      return;
+    }
+    state.anglers = directory;
+    state.anglersLoaded = true;
+    if (state.spotId !== null) {
+      renderSpotAnglers();
+    } else if (document.body.dataset.view === 'lobby') {
+      renderLobby();
+    }
+    if (state.modal.kind === 'anglers') {
+      renderModal();
+    }
+  } catch (error) {
+    if (generation !== anglersRequestGeneration) {
+      return;
+    }
+    state.anglersLoaded = true;
+    if (showError) {
+      showToast(error instanceof Error ? error.message : '暂时读不到渔夫名录。', 'warn', 3000);
+    }
+    if (state.spotId !== null) {
+      renderSpotAnglers();
+    } else if (document.body.dataset.view === 'lobby') {
+      renderLobby();
     }
   }
-  window.requestAnimationFrame(() => {
-    body.scrollTop = body.scrollHeight;
-  });
 }
 
-function feedEntryHtml(entry: FeedEntry): string {
-  const info = rarityInfo(entry.rarity);
-  return `<article class="feed-item">
-    <span class="feed-symbol" style="color:${esc(info.color)}">${icon('fish')}</span>
-    <div class="feed-content">
-      <p class="feed-title"><b>${esc(entry.username)}</b> 钓起了 ${raritySpan(entry.rarity, '')} · ${esc(entry.fishName)}</p>
-      <p class="feed-sub">${formatWeightGrams(entry.weightGrams)} · +${formatInt(entry.valueCoins)} 金币 · ${esc(formatMessageTime(entry.caughtAtMs))}</p>
-    </div>
-  </article>`;
-}
-
-function chatEntryHtml(entry: ChatEntry): string {
-  const own = entry.userId === state.player?.id;
-  return `<div class="chat-item${own ? ' is-own' : ''}">
-    <div class="chat-meta"><b>${esc(entry.username)}</b><span>${esc(formatMessageTime(entry.sentAtMs))}</span></div>
-    <div class="chat-text">${esc(entry.text)}</div>
+function buildAnglersModalHtml(): string {
+  const { anglers, anglersLoaded, player } = state;
+  if (!anglers) {
+    return `<div class="modal-backdrop" data-action="modal-backdrop">
+      <section class="modal-panel anglers-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <div class="modal-head">
+          <div><span class="mini-label">FELLOW ANGLERS</span><h2 id="modal-title">同海渔友</h2><p>这里没有实时联机。每位渔夫的垂钓档案、游戏用时和进度都保存在自己的账号里。</p></div>
+          <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭渔夫名录" data-autofocus>${icon('close')}</button>
+        </div>
+        <div class="empty-state">${anglersLoaded ? '还没有渔夫档案。' : '正在翻阅渔夫名录…'}</div>
+      </section>
+    </div>`;
+  }
+  const rows = anglers.anglers.map((angler, index) => {
+    const isMe = angler.userId === player?.id;
+    const inLevel = angler.totalCatches % 5;
+    const percent = Math.round((inLevel / 5) * 100);
+    const nextNeed = 5 - inLevel;
+    const biggest = angler.biggestWeightG > 0 ? formatWeightGrams(angler.biggestWeightG) : '—';
+    return `<article class="angler-row${isMe ? ' is-me' : ''}">
+      <span class="angler-rank">${index + 1}</span>
+      <span class="angler-avatar" style="--avatar-color:${avatarColor(angler.username)}" aria-hidden="true">${esc(firstCharacter(angler.username))}</span>
+      <div class="angler-main">
+        <div class="angler-name-line">
+          <strong class="angler-name">${esc(angler.username)}${isMe ? ' · 你' : ''}</strong>
+          <span class="angler-title">Lv.${angler.level} ${esc(anglerTitle(angler.level))}</span>
+        </div>
+        <div class="angler-progress-meta">
+          <span>游戏用时 <b>${formatClock(angler.playTimeSeconds)}</b></span>
+          <span>图鉴 <b>${angler.discoveredFish}/17</b></span>
+          <span>解锁海域 <b>${angler.unlockedSpots}/3</b></span>
+          <span>累计渔获 <b>${formatInt(angler.totalCatches)}</b> 条</span>
+          <span>最大 <b>${biggest}</b></span>
+        </div>
+        <div class="angler-progress-bar" role="progressbar" aria-label="${esc(angler.username)} 的升级进度" aria-valuemin="0" aria-valuemax="5" aria-valuenow="${inLevel}"><div class="angler-progress-fill" style="width:${percent}%"></div></div>
+        <div class="angler-gear">当前钓具：${esc(anglerGearText(angler))}</div>
+      </div>
+      <div class="angler-side"><span>距离下一级</span><strong>${nextNeed} 条</strong><small>用时 ${formatDurationText(angler.playTimeSeconds)}</small></div>
+    </article>`;
+  }).join('');
+  const subtitle = `共 ${anglers.totalAnglers} 位渔夫${anglers.anglers.length < anglers.totalAnglers ? ` · 这里显示进度靠前的 ${anglers.anglers.length} 位` : ''}。这里没有实时房间：每位渔夫的档案都静静保存在账号里，离线后依然可见。`;
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <section class="modal-panel anglers-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <div><span class="mini-label">FELLOW ANGLERS</span><h2 id="modal-title">同海渔友</h2><p>${esc(subtitle)}</p></div>
+        <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭渔夫名录" data-autofocus>${icon('close')}</button>
+      </div>
+      <div class="angler-list">${rows || '<div class="empty-state">还没有渔夫档案。</div>'}</div>
+      <p class="modal-note">进度按累计渔获排序 · 每 5 条渔获升 1 级 · 用时只在游戏连接期间累计</p>
+    </section>
   </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Spot views, pointer capture, first-person HUD
+// ---------------------------------------------------------------------------
+
+function setFishingPhase(phase: FishingPhase): void {
+  state.phase = phase;
+  byId('fishing-hud').dataset.phase = phase.toLowerCase();
+  const alive = phase !== 'IDLE';
+  byId('reticle').classList.toggle('is-alert', phase === 'BITE');
+  byId('reticle').classList.toggle('is-fight', phase === 'FIGHTING');
+  byId('reticle').classList.toggle('is-charging', Boolean(state.gesture?.active));
+  void alive;
+}
+
+function resetFishingLocal(): void {
+  state.phase = 'IDLE';
+  state.castEndsAtMs = 0;
+  state.biteDeadlineAtMs = 0;
+  state.readyAtMs = 0;
+  state.fighting = null;
+  state.holding = false;
+  state.pendingAction = null;
+  state.gesture = null;
+  state.lastGesturePower = 0;
+  state.lastCast = null;
+  scene.cancelCharge();
+  scene.setReeling(false);
+  scene.setFishingPhase('idle');
+  setFishingPhase('IDLE');
+}
+
+function updatePlayer(player: Player): void {
+  const displayedBefore = state.player ? currentPlayTimeSeconds() : 0;
+  state.player = player;
+  if (state.playTimeRunning && displayedBefore > player.playTimeSeconds) {
+    // PLAYER_UPDATE / CAUGHT carry the last checkpointed DB time; keep the live
+    // clock monotonic until the next PLAY_TIME checkpoint catches up.
+    state.player = { ...player, playTimeSeconds: displayedBefore };
+  }
+  state.playTimeSyncPerf = performance.now();
+}
+
+function showLobbyView(): void {
+  scene.exitPointerLock();
+  state.spotId = null;
+  resetFishingLocal();
+  state.modal.kind = null;
+  state.catchResult = null;
+  state.pointerLocked = false;
+  state.spotEngaged = false;
+  renderModal();
+  byId('spot-view').classList.add('is-hidden');
+  byId('lobby-view').classList.remove('is-hidden');
+  document.body.dataset.view = 'lobby';
+  scene.showLobby();
+  lastSpotsFingerprint = '';
+  lastAsideFingerprint = '';
+  renderHeader();
+  renderLobby(true);
+  updatePointerOverlay();
+}
+
+function enterSpot(spotId: string): void {
+  const { player, catalog } = state;
+  const spot = spotById(spotId);
+  if (!player || !catalog || !spot) {
+    return;
+  }
+  if (player.totalCatches < spot.minCatches) {
+    showToast(`累计钓到 ${spot.minCatches} 条鱼后解锁「${spot.name}」。`, 'warn');
+    return;
+  }
+  scene.exitPointerLock();
+  state.spotId = spotId;
+  state.modal.kind = null;
+  state.catchResult = null;
+  state.pointerLocked = false;
+  state.spotEngaged = false;
+  resetFishingLocal();
+  byId('lobby-view').classList.add('is-hidden');
+  byId('spot-view').classList.remove('is-hidden');
+  document.body.dataset.view = 'spot';
+  byId('spot-banner').style.setProperty('--spot-accent', spot.accentColor);
+  setText(byId('spot-kicker'), spot.englishName);
+  setText(byId('spot-title'), spot.name);
+  byId('spot-meta').innerHTML = `<span class="meta-chip">${icon('compass')}第一人称</span><span class="meta-chip">${icon('sparkles')}场所稀有加成 +${Math.round(spot.rareBonus * 100)}%</span><span class="meta-chip">${icon('fish')}${spot.fish.length} 种鱼</span>`;
+  scene.enterSpot(spotId);
+  renderSpotAnglers();
+  renderHudPhase();
+  updatePointerOverlay();
+  renderHeader();
+  void refreshAnglers();
+}
+
+function updatePointerOverlay(): void {
+  const inSpot = state.spotId !== null && document.body.dataset.view === 'spot';
+  const show = inSpot && !state.pointerLocked && state.modal.kind === null;
+  byId('pointer-capture').classList.toggle('is-hidden', !show);
+  byId('fishing-hud').classList.toggle('is-obscured', show);
+  byId('reticle').classList.toggle('is-hidden', !(inSpot && state.pointerLocked));
+  if (!inSpot) {
+    return;
+  }
+  const engaged = state.spotEngaged;
+  let title = engaged ? '鼠标已释放，点击画面继续垂钓' : '点击画面，进入第一视角';
+  let desc = engaged
+    ? '点击画面重新锁定鼠标；移动鼠标环顾四周，按住左键挥竿。'
+    : '移动鼠标环顾四周；按住左键挥动鼠标甩竿；松开左键完成抛投。';
+  if (engaged && state.phase !== 'IDLE') {
+    title = '鼠标已释放，这一竿还在继续';
+    desc = '点击画面重新锁定鼠标，别让到手的鱼跑了。';
+  }
+  setText(byId('capture-kicker'), engaged ? 'CURSOR RELEASED' : 'FIRST-PERSON ANGLING');
+  setText(byId('capture-title'), title);
+  setText(byId('capture-desc'), desc);
+  setText(byId('btn-lock-pointer'), engaged ? '继续垂钓' : '进入第一视角');
+  setText(byId('hud-input-state'), state.pointerLocked ? '鼠标已锁定' : '鼠标已释放');
+}
+
+async function requestLookLock(): Promise<void> {
+  if (!state.spotId || state.pointerLocked || state.modal.kind !== null) {
+    return;
+  }
+  try {
+    await scene.requestPointerLock();
+  } catch {
+    showToast('浏览器未能锁定鼠标，请再点击一次画面重试。', 'warn', 2600);
+  }
+}
+
+function handlePointerLockChange(): void {
+  const locked = scene.isPointerLocked();
+  if (locked) {
+    state.pointerLocked = true;
+    state.spotEngaged = true;
+    updatePointerOverlay();
+    updateLiveHints(serverNow());
+    return;
+  }
+  state.pointerLocked = false;
+  // Releasing the cursor must never leave a hidden swing or reel input active.
+  state.gesture = null;
+  scene.cancelCharge();
+  if (state.holding) {
+    state.holding = false;
+    if (state.phase === 'FIGHTING') {
+      socket.send({ type: 'REEL_STOP' });
+    }
+    scene.setReeling(false);
+  }
+  updateGestureHud();
+  updatePointerOverlay();
+  updateLiveHints(serverNow());
+}
+
+function renderSpotAnglers(): void {
+  const panel = byId('spot-anglers');
+  const loaded = state.anglersLoaded;
+  const others = otherAnglers().slice(0, 3);
+  const total = state.anglers?.totalAnglers ?? 0;
+  let rows: string;
+  if (!loaded) {
+    rows = '<div class="empty-state">正在翻阅渔夫名录…</div>';
+  } else if (others.length === 0) {
+    rows = '<div class="empty-state">还没有其他渔夫。<br/>这份名录会记住每位来过的人。</div>';
+  } else {
+    rows = others.map((angler) => `<div class="spot-angler-row">
+      <span class="top-avatar" style="--avatar-color:${avatarColor(angler.username)}" aria-hidden="true">${esc(firstCharacter(angler.username))}</span>
+      <div class="spot-angler-main">
+        <strong>${esc(angler.username)}</strong>
+        <span>Lv.${angler.level} · 用时 ${formatClock(angler.playTimeSeconds)}</span>
+        <small>图鉴 ${angler.discoveredFish}/17 · ${angler.totalCatches} 条渔获</small>
+      </div>
+    </div>`).join('');
+  }
+  panel.innerHTML = `<div class="spot-anglers-head"><div><span class="mini-label">FELLOW ANGLERS</span><h3>同海渔友</h3></div><span class="spot-anglers-count">${total > 0 ? `${total} 位` : ''}</span></div>
+    <div class="spot-angler-list">${rows}</div>
+    <button class="panel-link spot-anglers-link" type="button" data-action="open-anglers">查看全部渔夫${total > 0 ? ` · ${total} 位` : ''}${icon('arrowRight')}</button>`;
 }
 
 const HUD_COPY = {
   IDLE: {
-    eyebrow: 'READY TO CAST',
-    title: '海面很安静，抛一竿吧',
-    desc: '按空格或点击按钮抛竿。留意浮漂，咬钩后要立刻提竿。',
-    button: '抛竿',
-    key: 'SPACE',
+    eyebrow: 'FIRST-PERSON ANGLING',
+    title: '准备好，甩出今天的第一竿',
+    desc: '按住鼠标左键并挥动鼠标甩竿。幅度越大，甩得越远，越容易遇到稀有鱼。松开左键完成抛投。',
   },
   CASTING: {
     eyebrow: 'LINE IN THE WATER',
-    title: '浮漂已经入水',
-    desc: '别眨眼——浮漂沉下去的瞬间，就该提竿了。',
-    button: '静候鱼讯…',
-    key: 'WAIT',
+    title: '鱼线划出一道弧线，落进海里',
+    desc: '浮漂已经入水，留意浮标和竿尖的动静。',
   },
   BITE: {
     eyebrow: 'BITE!',
     title: '有鱼咬钩了！',
-    desc: '在倒计时结束前点击「提竿」，别让它跑了！',
-    button: '提竿！',
-    key: 'SPACE',
+    desc: '立刻点击鼠标左键提竿，别让它吐钩溜走。',
   },
   FIGHTING: {
     eyebrow: 'FIGHTING THE CURRENT',
-    title: '有大家伙上钩了',
-    desc: '按住收线增加进度，但张力会上升；松开泄力，别让张力冲到顶。',
-    button: '按住收线',
-    key: 'HOLD',
+    title: '有鱼上钩了',
+    desc: '按住鼠标左键收线，松开泄力，让进度先到 100%，同时别让张力冲顶。',
   },
 } as const;
 
@@ -989,37 +1112,53 @@ function renderHudPhase(): void {
   const phase = state.phase;
   const copy = HUD_COPY[phase];
   const title = phase === 'FIGHTING' && state.fighting ? `${state.fighting.fish.name} 上钩了` : copy.title;
-  const button = byId<HTMLButtonElement>('action-button');
   setText(byId('hud-eyebrow'), copy.eyebrow);
   setText(byId('hud-title'), title);
   setText(byId('hud-desc'), copy.desc);
-  button.innerHTML = `<span id="action-label">${copy.button}</span><span class="action-key">${copy.key}</span>`;
-  button.dataset.state = phase === 'IDLE' ? 'cast' : phase === 'CASTING' ? 'waiting' : phase === 'BITE' ? 'bite' : 'reel';
-  button.classList.toggle('is-holding', phase === 'FIGHTING' && state.holding);
-  button.setAttribute('aria-label', phase === 'FIGHTING' ? '按住收线，松开泄力' : phase === 'BITE' ? '提竿' : phase === 'IDLE' ? '抛竿' : '静候鱼讯');
-  byId('fishing-hud').dataset.phase = phase.toLowerCase();
+  byId('gesture-panel').classList.toggle('is-hidden', phase === 'FIGHTING');
+  byId('fight-panel').classList.toggle('is-hidden', phase !== 'FIGHTING');
+  setFishingPhase(phase);
   updateFightUi();
-  updateActionAvailability(serverNow());
+  updateGestureHud();
+  updateLiveHints(serverNow());
 }
 
-function updateFightUi(): void {
-  const panel = byId('fight-panel');
-  const fight = state.fighting;
-  if (state.phase !== 'FIGHTING' || !fight) {
-    panel.classList.add('is-hidden');
-    return;
+function selectedGesturePower(): number {
+  if (state.gesture?.active) {
+    return state.gesture.power;
   }
-  panel.classList.remove('is-hidden');
-  const info = rarityInfo(fight.fish.rarity);
-  setText(byId('fight-fish-name'), `${info.label} · ${fight.fish.name}`);
-  setText(byId('fight-fish-meta'), `${formatWeightGrams(fight.fish.weightGrams)} · ${fight.reeling ? '收线中' : '泄力中'}`);
-  setMeter('progress-fill', 'progress-value', fight.progress);
-  setMeter('tension-fill', 'tension-value', fight.tension);
-  byId('tension-fill').closest('.meter-row')?.classList.toggle('is-danger', fight.tension >= 72);
+  if (state.lastCast) {
+    return state.lastCast.powerPermille / 1000;
+  }
+  return state.lastGesturePower;
+}
+
+function updateGestureHud(): void {
+  const power = clamp(selectedGesturePower(), 0, 1);
+  const percent = Math.round(power * 100);
+  const fill = byId('gesture-fill');
+  fill.style.width = `${percent}%`;
+  setText(byId('gesture-power-value'), `${percent}%`);
+  const track = fill.parentElement;
+  if (track) {
+    track.setAttribute('aria-valuenow', String(percent));
+  }
+  const panel = byId('gesture-panel');
+  panel.classList.toggle('is-valid', power >= minSwingPower());
+  panel.classList.toggle('is-charging', Boolean(state.gesture?.active));
+  const usingLastCast = !state.gesture?.active && state.lastCast !== null;
+  const distance = usingLastCast && state.lastCast
+    ? state.lastCast.distanceMeters
+    : distanceForPower(power);
+  const bonus = usingLastCast && state.lastCast
+    ? state.lastCast.rarityBonus
+    : rarityBonusForPower(power);
+  setText(byId('gesture-distance'), `${usingLastCast ? '本次落点' : '预计落点'} ${distance.toFixed(1)} m`);
+  setText(byId('gesture-rarity'), `远投稀有加成 +${Math.round(bonus * 100)}%`);
 }
 
 function setMeter(fillId: string, valueId: string, value: number): void {
-  const clamped = Math.max(0, Math.min(100, value));
+  const clamped = clamp(value, 0, 100);
   const fill = byId(fillId);
   fill.style.width = `${clamped.toFixed(1)}%`;
   byId(valueId).textContent = `${Math.round(clamped)}%`;
@@ -1032,69 +1171,135 @@ function setMeter(fillId: string, valueId: string, value: number): void {
   }
 }
 
-function updateActionAvailability(now = serverNow()): void {
-  if (!state.room) {
+function updateFightUi(): void {
+  const panel = byId('fight-panel');
+  const fight = state.fighting;
+  if (state.phase !== 'FIGHTING' || !fight) {
+    panel.classList.add('is-hidden');
     return;
   }
-  const button = byId<HTMLButtonElement>('action-button');
-  const label = document.getElementById('action-label');
+  panel.classList.remove('is-hidden');
+  const info = rarityInfo(fight.fish.rarity);
+  setText(byId('fight-fish-name'), `${info.label} · ${fight.fish.name}`);
+  setText(byId('fight-fish-meta'), `${formatWeightGrams(fight.fish.weightGrams)} · ${state.holding ? '收线中' : '泄力中'}`);
+  setMeter('progress-fill', 'progress-value', fight.progress);
+  setMeter('tension-fill', 'tension-value', fight.tension);
+  byId('tension-fill').closest('.meter-row')?.classList.toggle('is-danger', fight.tension >= 72);
+}
+
+function updateLiveHints(now: number): void {
+  if (!state.spotId) {
+    return;
+  }
   const hint = byId('hud-hint');
-  if (!label) {
-    return;
-  }
-  const pending = state.pendingAction !== null;
+  const input = byId('hud-input-state');
+  setText(input, !state.pointerLocked ? '鼠标已释放' : state.gesture?.active ? '挥竿蓄力中' : state.holding ? '收线中' : '鼠标已锁定');
   if (state.phase === 'IDLE') {
-    const remain = Math.max(0, state.readyAtMs - now);
-    if (remain > 0) {
-      button.disabled = true;
-      button.dataset.state = 'waiting';
-      button.classList.remove('is-holding');
-      button.setAttribute('aria-label', '整理鱼线');
-      setText(label, '整理鱼线…');
-      setText(hint, `${formatDurationShort(remain)}后就绪`);
-    } else if (pending) {
-      button.disabled = true;
-      button.dataset.state = 'cast';
-      setText(label, '准备抛竿…');
-      setText(hint, '正在把鱼线甩出去');
+    if (state.pendingAction === 'CAST') {
+      setText(hint, '正在甩竿…');
     } else {
-      button.disabled = false;
-      button.dataset.state = 'cast';
-      button.classList.remove('is-holding');
-      button.setAttribute('aria-label', '抛竿');
-      setText(label, '抛竿');
-      setText(hint, '空格 / 点击');
+      const remain = Math.max(0, state.readyAtMs - now);
+      if (remain > 0) {
+        setText(hint, `整理鱼线… ${(remain / 1000).toFixed(1)} 秒后就绪`);
+      } else if (state.gesture?.active) {
+        setText(hint, state.gesture.power >= minSwingPower() ? '松开左键完成抛投 · 幅度越大越远' : '继续挥动鼠标，幅度再大一些');
+      } else {
+        setText(hint, '按住左键并移动鼠标甩竿 · 幅度越大越远');
+      }
     }
   } else if (state.phase === 'CASTING') {
-    button.disabled = true;
-    button.dataset.state = 'waiting';
-    button.classList.remove('is-holding');
-    button.setAttribute('aria-label', '静候鱼讯');
-    setText(label, '静候鱼讯…');
-    setText(hint, '留意浮漂的动静');
+    setText(hint, '静候鱼讯 · 浮漂沉下去时点击左键提竿');
   } else if (state.phase === 'BITE') {
     const remain = Math.max(0, state.biteDeadlineAtMs - now);
-    button.disabled = remain <= 0 || pending;
-    button.dataset.state = 'bite';
-    button.classList.remove('is-holding');
-    button.setAttribute('aria-label', '提竿');
-    setText(label, '提竿！');
-    setText(hint, remain > 0 ? `剩余 ${(remain / 1000).toFixed(2)} 秒` : '慢了一步…');
+    setText(hint, remain > 0 ? `点击左键提竿 · 剩余 ${(remain / 1000).toFixed(2)} 秒` : '慢了一步…');
   } else {
-    button.disabled = false;
-    button.dataset.state = 'reel';
-    button.classList.toggle('is-holding', state.holding);
-    button.setAttribute('aria-label', state.holding ? '收线中，松开泄力' : '按住收线');
-    setText(label, state.holding ? '收线中 · 松手泄力' : '按住收线');
-    setText(hint, state.holding ? '松开泄力，别让张力爆表' : '按住按钮或空格收线');
+    setText(hint, state.holding ? '收线中 · 松开左键泄力' : '按住左键收线 · 松开左键泄力');
   }
 }
 
+function startHold(): void {
+  if (!state.pointerLocked || state.spotId === null || state.phase !== 'FIGHTING' || state.holding) {
+    return;
+  }
+  state.holding = true;
+  socket.send({ type: 'REEL_START' });
+  scene.setReeling(true);
+  updateFightUi();
+  updateLiveHints(serverNow());
+}
+
+function stopHold(): void {
+  if (!state.holding) {
+    return;
+  }
+  state.holding = false;
+  if (state.phase === 'FIGHTING') {
+    socket.send({ type: 'REEL_STOP' });
+  }
+  scene.setReeling(false);
+  updateFightUi();
+  updateLiveHints(serverNow());
+}
+
+function cancelGestureIfAny(): void {
+  if (!state.gesture?.active) {
+    return;
+  }
+  state.gesture = null;
+  scene.cancelCharge();
+  updateGestureHud();
+  updateLiveHints(serverNow());
+}
+
+function finishSwingGesture(): void {
+  const gesture = state.gesture;
+  if (!gesture?.active) {
+    return;
+  }
+  state.gesture = null;
+  state.lastGesturePower = gesture.power;
+  const catalog = state.catalog;
+  if (!catalog || !state.spotId) {
+    scene.cancelCharge();
+    updateGestureHud();
+    return;
+  }
+  const minPower = catalog.castMinPowerPermille / 1000;
+  if (gesture.power < minPower) {
+    scene.cancelCharge();
+    updateGestureHud();
+    showToast('挥竿幅度太小，鱼线没能甩出去。按住左键再挥动得更大一些。', 'warn', 2600);
+    return;
+  }
+  const powerPermille = clamp(Math.round(gesture.power * 1000), catalog.castMinPowerPermille, 1000);
+  const actualPower = powerPermille / 1000;
+  const lastCast: LastCast = {
+    powerPermille,
+    distanceMeters: distanceForPower(actualPower),
+    rarityBonus: rarityBonusForPower(actualPower),
+  };
+  scene.releaseCast(actualPower);
+  state.lastCast = lastCast;
+  state.pendingAction = 'CAST';
+  updateGestureHud();
+  if (!socket.send({ type: 'CAST', spotId: state.spotId, powerPermille })) {
+    state.pendingAction = null;
+    state.lastCast = null;
+    scene.cancelCharge();
+    scene.setFishingPhase('idle');
+    updateGestureHud();
+    updateLiveHints(serverNow());
+    showToast('连接暂时断开，鱼线没能甩出去。', 'warn', 2600);
+    return;
+  }
+  updateLiveHints(serverNow());
+}
+
 // ---------------------------------------------------------------------------
-// Modals: catch, tackle workshop, leaderboard
+// Modals: catch, tackle workshop, angler directory
 // ---------------------------------------------------------------------------
 
-function openModal(kind: 'shop' | 'leaderboard'): void {
+function openModal(kind: 'shop' | 'anglers'): void {
   if (!state.player) {
     return;
   }
@@ -1102,8 +1307,12 @@ function openModal(kind: 'shop' | 'leaderboard'): void {
     showToast('请先完成这一竿，再打开面板。', 'warn');
     return;
   }
+  scene.exitPointerLock();
   state.modal.kind = kind;
   renderModal();
+  if (kind === 'anglers') {
+    void refreshAnglers(true);
+  }
 }
 
 function closeModal(): void {
@@ -1123,10 +1332,11 @@ function renderModal(): void {
     html = catchModalHtml(state.catchResult);
   } else if (kind === 'shop') {
     html = shopModalHtml();
-  } else if (kind === 'leaderboard') {
-    html = leaderboardModalHtml();
+  } else if (kind === 'anglers') {
+    html = buildAnglersModalHtml();
   }
   root.innerHTML = html;
+  updatePointerOverlay();
   if (html) {
     window.requestAnimationFrame(() => {
       const active = document.activeElement;
@@ -1167,12 +1377,9 @@ function fishArtSvg(color: string, name: string): string {
 function catchModalHtml(result: CaughtMessage): string {
   const info = rarityInfo(result.fish.rarity);
   const glow = hexToRgba(info.color, 0.22);
-  const banner = result.tideTriggered
-    ? `<div class="catch-banner">${icon('sparkles')}潮汐能量满格！全房进入黄金鱼潮，稀有鱼正在靠近。</div>`
-    : '';
   const subtitle = result.personalBest
     ? '刷新了你的最大渔获纪录。这条鱼，会记得今天。'
-    : '稳稳收入鱼篓。下一竿，也许会遇到更大的家伙。';
+    : '稳稳收入鱼篓。下一竿，也许可以再甩远一点。';
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <section class="modal-panel catch-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" style="--rarity-color:${esc(info.color)};--rarity-glow:${glow}">
       <div class="catch-topline">
@@ -1181,6 +1388,7 @@ function catchModalHtml(result: CaughtMessage): string {
       </div>
       <div class="catch-art">${fishArtSvg(info.color, result.fish.name)}</div>
       <span class="catch-rarity">${esc(info.label)} · ${esc(RARITY_EN[result.fish.rarity] ?? result.fish.rarity)}</span>
+      <div class="catch-cast">${icon('sparkles')}远投 ${result.castDistanceMeters.toFixed(1)} 米 · 远投稀有加成 +${Math.round(result.castRarityBonus * 100)}%</div>
       <h2 id="modal-title" class="catch-name">${esc(result.fish.name)}</h2>
       <p class="catch-sub">${subtitle}</p>
       <div class="catch-stats">
@@ -1188,7 +1396,6 @@ function catchModalHtml(result: CaughtMessage): string {
         <div class="catch-stat catch-stat-gold"><small>售价</small><strong>+${formatInt(result.valueCoins)} 金币</strong></div>
         <div class="catch-stat"><small>累计渔获</small><strong>${formatInt(result.player.totalCatches)} 条</strong></div>
       </div>
-      ${banner}
       <div class="modal-actions">
         <button class="btn btn-ghost" type="button" data-action="close-modal" data-autofocus>继续垂钓</button>
         <button class="btn btn-primary" type="button" data-action="open-shop-from-catch">去渔具工坊${icon('arrowRight')}</button>
@@ -1215,12 +1422,10 @@ function shopModalHtml(): string {
   const filter = state.modal.shopFilter;
   const slotItems = catalog.items.filter((item) => item.slot === filter).sort((a, b) => a.price - b.price);
   const equippedId = slotOfEquipped(player, filter);
-  const equippedItems = (['ROD', 'LINE', 'BAIT'] as Slot[]).map((slot) => ({
-    slot,
-    item: itemById(slotOfEquipped(player, slot)),
-  }));
-  const equippedStrip = equippedItems.map(({ slot, item }) =>
-    `<span class="equipped-chip"><span aria-hidden="true">${slotIcon(slot)}</span><span>${SLOT_LABELS[slot]} <b>${esc(item?.name ?? '—')}</b></span></span>`).join('');
+  const equippedStrip = (['ROD', 'LINE', 'BAIT'] as Slot[]).map((slot) => {
+    const item = itemById(slotOfEquipped(player, slot));
+    return `<span class="equipped-chip"><span aria-hidden="true">${slotIcon(slot)}</span><span>${SLOT_LABELS[slot]} <b>${esc(item?.name ?? '—')}</b></span></span>`;
+  }).join('');
   const slotTabs = (['ROD', 'LINE', 'BAIT'] as Slot[]).map((slot) =>
     `<button class="slot-tab${filter === slot ? ' is-active' : ''}" type="button" role="tab" aria-selected="${filter === slot}" data-action="shop-filter" data-slot="${slot}"><span aria-hidden="true">${slotIcon(slot)}</span>${SLOT_LABELS[slot]}<span style="opacity:.6">${catalog.items.filter((item) => item.slot === slot).length}</span></button>`).join('');
 
@@ -1253,7 +1458,7 @@ function shopModalHtml(): string {
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <section class="modal-panel wide shop-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
-        <div><span class="mini-label">TACKLE WORKSHOP</span><h2 id="modal-title">渔具工坊</h2><p>三件装备，各司其职。选一件顺手的，然后把下一竿抛得更远。</p></div>
+        <div><span class="mini-label">TACKLE WORKSHOP</span><h2 id="modal-title">渔具工坊</h2><p>三件装备，各司其职。选一件顺手的，然后把下一竿甩得更远。</p></div>
         <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭渔具工坊" data-autofocus>${icon('close')}</button>
       </div>
       <div class="shop-summary">
@@ -1266,56 +1471,6 @@ function shopModalHtml(): string {
         <span>${icon('shield')}装备永久使用，不消耗、不损坏。购买后可在「我的钓具」中随时更换。</span>
         <span>垂钓中不能购买或更换装备</span>
       </div>
-    </section>
-  </div>`;
-}
-
-function leaderboardModalHtml(): string {
-  const { lobby, player } = state;
-  if (!lobby || !player) {
-    return '';
-  }
-  const activeTab = state.modal.leaderboardTab;
-  const tabs: Array<{ id: ModalState['leaderboardTab']; label: string; icon: IconName }> = [
-    { id: 'catches', label: '累计渔获', icon: 'fish' },
-    { id: 'biggest', label: '最大鱼王', icon: 'crown' },
-    { id: 'playTime', label: '垂钓时长', icon: 'clock' },
-  ];
-  const rows = lobby.leaderboard[activeTab] ?? [];
-  const tabsHtml = tabs.map((tab) =>
-    `<button class="lb-tab${activeTab === tab.id ? ' is-active' : ''}" type="button" role="tab" aria-selected="${activeTab === tab.id}" data-action="leaderboard-tab" data-tab="${tab.id}">${icon(tab.icon)}${tab.label}</button>`).join('');
-
-  const listHtml = rows.length
-    ? rows.map((entry) => {
-      let metric = '';
-      let detail = '';
-      if (activeTab === 'catches') {
-        metric = `${formatInt(entry.totalCatches)} 条`;
-        detail = `最大 ${formatWeightGrams(entry.biggestWeightG)} · ${formatDurationText(entry.playTimeSeconds)}`;
-      } else if (activeTab === 'biggest') {
-        metric = formatWeightGrams(entry.biggestWeightG);
-        detail = `${formatInt(entry.totalCatches)} 条渔获 · ${formatDurationText(entry.playTimeSeconds)}`;
-      } else {
-        metric = formatDurationText(entry.playTimeSeconds);
-        detail = `${formatInt(entry.totalCatches)} 条渔获 · 最大 ${formatWeightGrams(entry.biggestWeightG)}`;
-      }
-      return `<div class="lb-row${entry.userId === player.id ? ' is-me' : ''}">
-        <span class="lb-rank">${entry.rank}</span>
-        <span class="lb-user">${esc(entry.username)}${entry.userId === player.id ? ' · 你' : ''}<small>${esc(detail)}</small></span>
-        <span class="lb-metric">${esc(metric)}</span>
-      </div>`;
-    }).join('')
-    : '<div class="empty-state">榜单还是空的。<br/>完成第一竿，让你的名字出现在这片海上。</div>';
-
-  return `<div class="modal-backdrop" data-action="modal-backdrop">
-    <section class="modal-panel leaderboard-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
-      <div class="modal-head">
-        <div><span class="mini-label">HARBOR HALL OF FAME</span><h2 id="modal-title">渔港风云榜</h2><p>每一竿都算数。榜单保留每位渔夫最好的成绩，离线后仍然有效。</p></div>
-        <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭风云榜" data-autofocus>${icon('close')}</button>
-      </div>
-      <div class="leaderboard-tabs" role="tablist" aria-label="榜单类型">${tabsHtml}</div>
-      <div class="lb-list">${listHtml}</div>
-      <p class="modal-note">显示各榜前 10 名 · 渔获与时长在每次收线和退出时更新</p>
     </section>
   </div>`;
 }
@@ -1369,12 +1524,21 @@ function handleSocketStatus(status: SocketStatus): void {
     state.phase = 'IDLE';
     state.castEndsAtMs = 0;
     state.biteDeadlineAtMs = 0;
+    state.gesture = null;
+    state.lastCast = null;
+    scene.setReeling(false);
+    scene.setFishingPhase('idle');
+    scene.cancelCharge();
+    scene.exitPointerLock();
     if (state.modal.kind !== null) {
       state.modal.kind = null;
       state.catchResult = null;
       renderModal();
     }
-    scene.setOwnPhase('idle');
+    if (state.spotId) {
+      renderHudPhase();
+    }
+    updatePointerOverlay();
     showConnectionOverlay('海风有点大，正在重新连接…');
   }
 }
@@ -1385,76 +1549,32 @@ function handleAuthOk(message: Incoming): void {
   }
   updatePlayer(message.player as Player);
   state.catalog = message.catalog as Catalog;
-  state.lobby = {
-    onlineCount: Number(message.onlineCount ?? 0),
-    rooms: message.rooms as RoomSummary[],
-    leaderboard: message.leaderboard as LobbyInfo['leaderboard'],
-  };
-  state.room = null;
+  state.anglers = null;
+  state.anglersLoaded = false;
+  state.spotId = null;
   state.playTimeRunning = true;
   state.playTimeSyncPerf = performance.now();
   state.modal.kind = null;
   state.catchResult = null;
-  state.sidebarOpen = false;
-  state.sidebarTab = 'activity';
-  state.chatUnread = 0;
-  resetFishingLocal();
+  state.gesture = null;
+  state.lastCast = null;
+  state.pendingAction = null;
+  state.fighting = null;
+  state.holding = false;
+  state.phase = 'IDLE';
+  state.pointerLocked = false;
+  state.spotEngaged = false;
+  const catalog = state.catalog;
+  scene.configureCast(catalog.castMinPowerPermille, catalog.castMinDistanceMeters, catalog.castMaxDistanceMeters);
   setAuthBusy(false);
   byId('auth-error').textContent = '';
   byId('auth-screen').classList.add('is-hidden');
   byId('game-shell').classList.remove('is-hidden');
   hideConnectionOverlay();
   renderModal();
-  renderHeader();
   showLobbyView();
   renderHeader();
-}
-
-function handleLobby(message: Incoming): void {
-  state.lobby = {
-    onlineCount: Number(message.onlineCount ?? 0),
-    rooms: message.rooms as RoomSummary[],
-    leaderboard: message.leaderboard as LobbyInfo['leaderboard'],
-  };
-  if (state.room === null && document.body.dataset.view === 'lobby') {
-    renderLobby();
-  }
-}
-
-function handleRoomState(message: Incoming): void {
-  const nextRoom = message as unknown as RoomState;
-  const previousRoomId = state.room?.roomId ?? null;
-  const entering = previousRoomId !== nextRoom.roomId || document.body.dataset.view !== 'room';
-  state.room = nextRoom;
-
-  if (entering) {
-    resetFishingLocal();
-    state.readyAtMs = 0;
-    state.modal.kind = null;
-    state.catchResult = null;
-    state.sidebarOpen = false;
-    state.sidebarTab = 'activity';
-    state.chatUnread = 0;
-    renderModal();
-    byId('lobby-view').classList.add('is-hidden');
-    byId('room-view').classList.remove('is-hidden');
-    document.body.dataset.view = 'room';
-    scene.setSpot(nextRoom.roomId);
-    renderRoomChrome();
-    renderHudPhase();
-    updateSidebarVisibility();
-  }
-  scene.setPlayers(nextRoom.players, state.player?.id ?? null);
-  renderTide();
-  renderSidebar();
-}
-
-function handleRoomLeft(): void {
-  if (state.room === null) {
-    return;
-  }
-  showLobbyView();
-  showToast('已回到渔港大厅。', 'info', 2000);
+  void refreshAnglers();
 }
 
 function handlePrivateState(message: Incoming): void {
@@ -1462,21 +1582,29 @@ function handlePrivateState(message: Incoming): void {
     state.phase = 'CASTING';
     state.castEndsAtMs = Number(message.castEndsAtMs ?? 0);
     state.biteDeadlineAtMs = 0;
-    state.readyAtMs = 0;
+    state.pendingAction = null;
     state.fighting = null;
     state.holding = false;
-    state.pendingAction = null;
-    scene.setOwnPhase('casting');
+    state.gesture = null;
+    const prev = state.lastCast;
+    state.lastCast = {
+      powerPermille: Number(message.powerPermille ?? prev?.powerPermille ?? 0),
+      distanceMeters: Number(message.castDistanceMeters ?? prev?.distanceMeters ?? distanceForPower(0)),
+      rarityBonus: Number(message.castRarityBonus ?? prev?.rarityBonus ?? 0),
+    };
+    state.lastGesturePower = state.lastCast.powerPermille / 1000;
+    scene.setReeling(false);
+    scene.setFishingPhase('casting');
+    renderHudPhase();
   } else if (message.phase === 'BITE') {
     state.phase = 'BITE';
     state.biteDeadlineAtMs = Number(message.biteDeadlineAtMs ?? 0);
     state.castEndsAtMs = 0;
-    state.holding = false;
     state.pendingAction = null;
-    scene.setOwnPhase('bite');
+    state.holding = false;
+    scene.setFishingPhase('bite');
+    renderHudPhase();
   }
-  renderHudPhase();
-  renderSidebar();
 }
 
 function handleFightStart(message: Incoming): void {
@@ -1490,9 +1618,10 @@ function handleFightStart(message: Incoming): void {
   state.holding = false;
   state.pendingAction = null;
   state.biteDeadlineAtMs = 0;
-  scene.setOwnPhase('fighting');
+  state.gesture = null;
+  scene.setFishingPhase('fighting');
+  scene.setReeling(false);
   renderHudPhase();
-  renderSidebar();
 }
 
 function handleFightTick(message: Incoming): void {
@@ -1503,6 +1632,7 @@ function handleFightTick(message: Incoming): void {
   state.fighting.progress = Number(message.progress ?? state.fighting.progress);
   state.fighting.reeling = Boolean(message.reeling);
   updateFightUi();
+  updateLiveHints(serverNow());
 }
 
 function handleCaught(message: Incoming): void {
@@ -1510,30 +1640,45 @@ function handleCaught(message: Incoming): void {
   state.pendingAction = null;
   state.holding = false;
   state.fighting = null;
+  state.gesture = null;
   state.phase = 'IDLE';
+  state.castEndsAtMs = 0;
+  state.biteDeadlineAtMs = 0;
   state.readyAtMs = Number(result.readyAtMs ?? serverNow());
+  state.lastCast = {
+    powerPermille: result.castPowerPermille,
+    distanceMeters: result.castDistanceMeters,
+    rarityBonus: result.castRarityBonus,
+  };
+  state.lastGesturePower = result.castPowerPermille / 1000;
   updatePlayer(result.player);
   state.catchResult = result;
   state.modal.kind = 'catch';
-  scene.setOwnPhase('idle');
+  scene.setReeling(false);
+  scene.setFishingPhase('idle');
+  scene.exitPointerLock();
   renderHeader();
   renderHudPhase();
-  renderSidebar();
   renderModal();
+  void refreshAnglers();
 }
 
 function handleEscaped(message: Incoming): void {
   state.pendingAction = null;
   state.holding = false;
   state.fighting = null;
+  state.gesture = null;
   state.phase = 'IDLE';
-  state.biteDeadlineAtMs = 0;
   state.castEndsAtMs = 0;
+  state.biteDeadlineAtMs = 0;
   state.readyAtMs = Number(message.readyAtMs ?? serverNow());
-  scene.setOwnPhase('idle');
+  state.lastCast = null;
+  state.lastGesturePower = 0;
+  scene.setReeling(false);
+  scene.setFishingPhase('idle');
   renderHudPhase();
-  renderSidebar();
-  showToast(String(message.message ?? '鱼儿溜走了，再抛一竿吧。'), 'warn', 3600);
+  updatePointerOverlay();
+  showToast(String(message.message ?? '鱼儿溜走了，再甩一竿吧。'), 'warn', 3600);
 }
 
 function handlePlayerUpdate(message: Incoming): void {
@@ -1547,9 +1692,10 @@ function handlePlayerUpdate(message: Incoming): void {
   if (state.modal.kind === 'shop') {
     renderModal();
   }
-  if (state.room === null && document.body.dataset.view === 'lobby') {
-    renderLobby();
+  if (state.spotId === null && document.body.dataset.view === 'lobby') {
+    renderLobby(true);
   }
+  void refreshAnglers();
 }
 
 function handlePlayTime(message: Incoming): void {
@@ -1562,35 +1708,6 @@ function handlePlayTime(message: Incoming): void {
   updateTimeDisplay(performance.now());
 }
 
-function handleChat(message: Incoming): void {
-  if (!state.room) {
-    return;
-  }
-  const entry: ChatEntry = {
-    id: Number(message.id),
-    userId: Number(message.userId),
-    username: String(message.username),
-    text: String(message.text),
-    sentAtMs: Number(message.sentAtMs),
-  };
-  if (!state.room.messages.some((existing) => existing.id === entry.id)) {
-    state.room.messages.push(entry);
-    if (state.room.messages.length > 50) {
-      state.room.messages.splice(0, state.room.messages.length - 50);
-    }
-  }
-  const own = entry.userId === state.player?.id;
-  const desktop = window.innerWidth > 1100;
-  const visible = state.sidebarTab === 'chat' && (desktop || state.sidebarOpen);
-  if (!own && !visible) {
-    state.chatUnread += 1;
-  }
-  updateSidebarVisibility();
-  if (state.sidebarTab === 'chat') {
-    renderSidebar();
-  }
-}
-
 function handleError(message: Incoming): void {
   const code = String(message.code ?? 'ERROR');
   const text = String(message.message ?? '操作没有成功，请稍后再试。');
@@ -1599,13 +1716,25 @@ function handleError(message: Incoming): void {
     resetToAuth(text);
     return;
   }
+  const hadPendingCast = state.pendingAction === 'CAST';
   state.pendingAction = null;
-  const warningCodes = ['COOLDOWN', 'TOO_EARLY', 'NOT_READY', 'CHAT_TOO_FAST', 'CHAT_EMPTY', 'ROOM_FULL'];
+  if (hadPendingCast) {
+    state.lastCast = null;
+    state.lastGesturePower = 0;
+    state.gesture = null;
+    scene.cancelCharge();
+    scene.setFishingPhase('idle');
+    updateGestureHud();
+  }
+  const warningCodes = ['COOLDOWN', 'TOO_EARLY', 'NOT_READY', 'SPOT_LOCKED', 'CAST_TOO_SOFT', 'INVALID_CAST_POWER', 'SPOT_NOT_FOUND'];
   showToast(text, warningCodes.includes(code) ? 'warn' : 'error', 3400);
-  if (state.room === null && document.body.dataset.view === 'lobby') {
+  if (state.spotId === null && document.body.dataset.view === 'lobby') {
     renderLobby(true);
   }
-  updateActionAvailability();
+  if (state.spotId !== null) {
+    renderHudPhase();
+    updatePointerOverlay();
+  }
 }
 
 function handleKicked(message?: string): void {
@@ -1620,15 +1749,6 @@ function handleServerMessage(message: Incoming): void {
   switch (message.type) {
     case 'AUTH_OK':
       handleAuthOk(message);
-      break;
-    case 'LOBBY':
-      handleLobby(message);
-      break;
-    case 'ROOM_STATE':
-      handleRoomState(message);
-      break;
-    case 'ROOM_LEFT':
-      handleRoomLeft();
       break;
     case 'STATE':
       handlePrivateState(message);
@@ -1651,9 +1771,6 @@ function handleServerMessage(message: Incoming): void {
     case 'PLAY_TIME':
       handlePlayTime(message);
       break;
-    case 'CHAT':
-      handleChat(message);
-      break;
     case 'ERROR':
       handleError(message);
       break;
@@ -1666,74 +1783,82 @@ function handleServerMessage(message: Incoming): void {
 }
 
 // ---------------------------------------------------------------------------
-// Gameplay input
+// Pointer-lock mouse input
 // ---------------------------------------------------------------------------
 
-function primaryAction(): void {
-  if (!state.room || state.modal.kind !== null || state.pendingAction !== null) {
+function handleMouseMove(event: MouseEvent): void {
+  if (!state.pointerLocked || state.modal.kind !== null || !state.spotId) {
     return;
   }
+  const dx = event.movementX || 0;
+  const dy = event.movementY || 0;
+  if (dx === 0 && dy === 0) {
+    return;
+  }
+  if (state.gesture?.active) {
+    const gesture = state.gesture;
+    gesture.sumX += dx;
+    gesture.sumY += dy;
+    const extent = Math.hypot(gesture.sumX, gesture.sumY);
+    if (extent > gesture.peakPx) {
+      gesture.peakPx = extent;
+      gesture.power = clamp(extent / FULL_SWING_REFERENCE_PX, 0, 1);
+    }
+    state.lastGesturePower = gesture.power;
+    scene.setCastCharge(gesture.power, true);
+    byId('reticle').classList.toggle('is-charging', gesture.power >= minSwingPower());
+    updateGestureHud();
+    updateLiveHints(serverNow());
+  } else {
+    scene.look(dx, dy);
+  }
+}
+
+function handleMouseDown(event: MouseEvent): void {
+  if (event.button !== 0 || !state.pointerLocked || state.modal.kind !== null || !state.spotId) {
+    return;
+  }
+  if (state.pendingAction !== null) {
+    return;
+  }
+  const now = serverNow();
   if (state.phase === 'IDLE') {
-    if (serverNow() < state.readyAtMs) {
+    if (now < state.readyAtMs) {
       return;
     }
-    if (socket.send({ type: 'CAST' })) {
-      state.pendingAction = 'CAST';
-      updateActionAvailability();
-    } else {
-      showToast('连接暂时断开，操作没有发送出去。', 'warn');
-    }
+    event.preventDefault();
+    state.gesture = { active: true, sumX: 0, sumY: 0, peakPx: 0, power: 0 };
+    state.lastGesturePower = 0;
+    state.lastCast = null;
+    scene.setCastCharge(0, true);
+    updateGestureHud();
+    updateLiveHints(now);
   } else if (state.phase === 'BITE') {
-    if (serverNow() > state.biteDeadlineAtMs) {
+    if (now > state.biteDeadlineAtMs) {
       return;
     }
+    event.preventDefault();
     if (socket.send({ type: 'STRIKE' })) {
       state.pendingAction = 'STRIKE';
-      updateActionAvailability();
-    } else {
-      showToast('连接暂时断开，操作没有发送出去。', 'warn');
+      updateLiveHints(now);
     }
+  } else if (state.phase === 'FIGHTING') {
+    event.preventDefault();
+    startHold();
   }
 }
 
-function startHold(): void {
-  if (!state.room || state.modal.kind !== null || state.phase !== 'FIGHTING' || state.holding) {
+function handleMouseUp(event: MouseEvent): void {
+  if (event.button !== 0) {
     return;
   }
-  state.holding = true;
-  socket.send({ type: 'REEL_START' });
-  updateActionAvailability();
-}
-
-function stopHold(): void {
-  if (!state.holding) {
+  if (state.gesture?.active) {
+    finishSwingGesture();
     return;
   }
-  state.holding = false;
-  if (state.phase === 'FIGHTING') {
-    socket.send({ type: 'REEL_STOP' });
+  if (state.holding) {
+    stopHold();
   }
-  updateActionAvailability();
-}
-
-function sendChat(raw: string): boolean {
-  const text = raw.trim();
-  if (!text) {
-    return false;
-  }
-  if (!state.room) {
-    showToast('进入钓场后才能和同场渔友聊天。', 'warn');
-    return false;
-  }
-  if (Array.from(text).length > 120) {
-    showToast('说短一点，最多 120 个字。', 'warn');
-    return false;
-  }
-  if (!socket.send({ type: 'CHAT', text })) {
-    showToast('连接暂时断开，消息没有发出去。', 'warn');
-    return false;
-  }
-  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1765,11 +1890,26 @@ function handleDocumentClick(event: MouseEvent): void {
     return;
   }
   switch (action) {
+    case 'enter-spot': {
+      const spotId = element.dataset.spotId ?? '';
+      enterSpot(spotId);
+      break;
+    }
+    case 'lock-pointer':
+      void requestLookLock();
+      break;
+    case 'leave-spot':
+      if (state.phase !== 'IDLE' || state.pendingAction !== null) {
+        showToast('这一竿还没结束，先把它收好再回大厅吧。', 'warn');
+      } else {
+        showLobbyView();
+      }
+      break;
     case 'open-shop':
       openModal('shop');
       break;
-    case 'open-leaderboard':
-      openModal('leaderboard');
+    case 'open-anglers':
+      openModal('anglers');
       break;
     case 'close-modal':
       closeModal();
@@ -1780,23 +1920,6 @@ function handleDocumentClick(event: MouseEvent): void {
       state.modal.shopFilter = 'ROD';
       openModal('shop');
       break;
-    case 'enter-room': {
-      const roomId = element.dataset.roomId ?? '';
-      const spot = spotById(roomId);
-      if (!spot || !state.player) {
-        return;
-      }
-      if (state.player.totalCatches < spot.minCatches) {
-        showToast(`累计钓到 ${spot.minCatches} 条鱼后解锁「${spot.name}」。`, 'warn');
-        return;
-      }
-      element.setAttribute('disabled', 'disabled');
-      if (!socket.send({ type: 'JOIN_ROOM', roomId })) {
-        element.removeAttribute('disabled');
-        showToast('连接暂时断开，请稍后再试。', 'warn');
-      }
-      break;
-    }
     case 'shop-filter': {
       const slot = element.dataset.slot;
       if (slot === 'ROD' || slot === 'LINE' || slot === 'BAIT') {
@@ -1813,58 +1936,33 @@ function handleDocumentClick(event: MouseEvent): void {
       }
       break;
     }
-    case 'leaderboard-tab': {
-      const tab = element.dataset.tab;
-      if (tab === 'catches' || tab === 'biggest' || tab === 'playTime') {
-        state.modal.leaderboardTab = tab;
-        renderModal();
-      }
-      break;
-    }
-    case 'leave-room':
-      if (state.phase !== 'IDLE' || state.pendingAction !== null) {
-        showToast('这一竿还没结束，先把它收好再回大厅吧。', 'warn');
-      } else {
-        socket.send({ type: 'LEAVE_ROOM' });
-      }
-      break;
-    case 'sidebar-toggle':
-      if (!state.room) {
-        return;
-      }
-      state.sidebarOpen = !state.sidebarOpen;
-      if (state.sidebarOpen && state.sidebarTab === 'chat') {
-        state.chatUnread = 0;
-      }
-      updateSidebarVisibility();
-      renderSidebar();
-      break;
-    case 'sidebar-close':
-      state.sidebarOpen = false;
-      updateSidebarVisibility();
-      break;
-    case 'sidebar-tab': {
-      const tab = element.dataset.tab;
-      if (tab === 'activity' || tab === 'chat') {
-        state.sidebarTab = tab;
-        if (tab === 'chat') {
-          state.chatUnread = 0;
-        }
-        updateSidebarVisibility();
-        renderSidebar();
-      }
-      break;
-    }
-    case 'quick-chat': {
-      const phrase = QUICK_PHRASES[Number(element.dataset.phraseIndex)];
-      if (phrase) {
-        sendChat(phrase);
-      }
-      break;
-    }
     default:
       break;
   }
+}
+
+function trapModalFocus(event: KeyboardEvent): boolean {
+  const panel = document.querySelector<HTMLElement>('.modal-panel');
+  if (!panel) {
+    return false;
+  }
+  const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )).filter((node) => node.offsetParent !== null);
+  if (focusable.length === 0) {
+    return false;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const active = document.activeElement;
+  if (event.shiftKey && (active === first || !panel.contains(active))) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
+    event.preventDefault();
+    first.focus();
+  }
+  return true;
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -1874,58 +1972,12 @@ function handleKeydown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === 'Tab' && state.modal.kind !== null) {
-    const panel = document.querySelector<HTMLElement>('.modal-panel');
-    if (!panel) {
-      return;
-    }
-    const focusable = Array.from(panel.querySelectorAll<HTMLElement>(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    )).filter((node) => node.offsetParent !== null);
-    if (focusable.length === 0) {
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    const active = document.activeElement;
-    if (event.shiftKey && (active === first || !panel.contains(active))) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && (active === last || !panel.contains(active))) {
-      event.preventDefault();
-      first.focus();
-    }
+    trapModalFocus(event);
     return;
   }
-  if (event.code !== 'Space') {
-    return;
-  }
-  const target = event.target as HTMLElement | null;
-  if (target) {
-    const interactive = target.closest('input, textarea, select, [contenteditable="true"], button, a');
-    if (interactive && interactive.id !== 'action-button') {
-      return;
-    }
-  }
-  if (!state.room || state.modal.kind !== null) {
-    return;
-  }
-  if (event.repeat) {
+  if ((event.key === 'Enter' || event.key === ' ') && event.target === byId('pointer-capture')) {
     event.preventDefault();
-    return;
-  }
-  if (state.phase === 'IDLE' || state.phase === 'BITE') {
-    event.preventDefault();
-    primaryAction();
-  } else if (state.phase === 'FIGHTING') {
-    event.preventDefault();
-    startHold();
-  }
-}
-
-function handleKeyup(event: KeyboardEvent): void {
-  if (event.code === 'Space' && state.holding) {
-    event.preventDefault();
-    stopHold();
+    void requestLookLock();
   }
 }
 
@@ -1936,77 +1988,34 @@ function bindEvents(): void {
   byId('btn-logout').addEventListener('click', () => {
     void handleLogout();
   });
-  const actionButton = byId<HTMLButtonElement>('action-button');
-  actionButton.addEventListener('click', (event) => {
-    if (performance.now() < suppressClickUntil) {
+  byId('pointer-capture').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      return;
-    }
-    if (state.modal.kind !== null) {
-      return;
-    }
-    if (state.phase === 'IDLE' || state.phase === 'BITE') {
-      primaryAction();
+      event.stopPropagation();
+      void requestLookLock();
     }
   });
-  actionButton.addEventListener('pointerdown', (event) => {
-    if (state.modal.kind !== null || state.phase !== 'FIGHTING') {
-      return;
-    }
-    if (event.pointerType === 'mouse' && event.button !== 0) {
-      return;
-    }
-    event.preventDefault();
-    pointerHoldActive = true;
-    suppressClickUntil = performance.now() + 350;
-    startHold();
-    try {
-      actionButton.setPointerCapture(event.pointerId);
-    } catch {
-      // Pointer capture is a nice-to-have; window-level release handling still applies.
-    }
-  });
-  let pointerHoldActive = false;
-  const releasePointer = (): void => {
-    if (!pointerHoldActive) {
-      return;
-    }
-    pointerHoldActive = false;
-    suppressClickUntil = performance.now() + 350;
-    stopHold();
-  };
-  actionButton.addEventListener('pointerup', releasePointer);
-  actionButton.addEventListener('pointercancel', releasePointer);
-  actionButton.addEventListener('lostpointercapture', releasePointer);
-  actionButton.addEventListener('contextmenu', (event) => event.preventDefault());
-
   document.addEventListener('click', handleDocumentClick);
-  document.addEventListener('submit', (event) => {
-    const form = event.target as HTMLFormElement | null;
-    if (!form || form.id !== 'chat-form') {
-      return;
-    }
-    event.preventDefault();
-    const input = form.querySelector<HTMLInputElement>('#chat-input');
-    if (!input) {
-      return;
-    }
-    if (sendChat(input.value)) {
-      input.value = '';
-      input.focus({ preventScroll: true });
-    }
+  document.addEventListener('mousedown', handleMouseDown);
+  document.addEventListener('mouseup', handleMouseUp);
+  document.addEventListener('mousemove', handleMouseMove);
+  document.addEventListener('pointerlockchange', handlePointerLockChange);
+  document.addEventListener('pointerlockerror', () => {
+    showToast('浏览器未能锁定鼠标，请再点击一次画面重试。', 'warn', 2600);
   });
   document.addEventListener('keydown', handleKeydown);
-  document.addEventListener('keyup', handleKeyup);
-  window.addEventListener('blur', () => {
-    if (pointerHoldActive || state.holding) {
-      suppressClickUntil = performance.now() + 350;
+  document.addEventListener('contextmenu', (event) => {
+    if (state.pointerLocked) {
+      event.preventDefault();
     }
-    pointerHoldActive = false;
+  });
+  window.addEventListener('blur', () => {
+    cancelGestureIfAny();
     stopHold();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      cancelGestureIfAny();
       stopHold();
     }
   });
@@ -2014,8 +2023,30 @@ function bindEvents(): void {
 
 function tickUi(): void {
   updateTimeDisplay();
-  updateActionAvailability(serverNow());
-  updateTideCountdown();
+  if (state.spotId) {
+    updateLiveHints(serverNow());
+  }
+}
+
+function exposeTestApi(): void {
+  const debugApi = {
+    getViewAngles: () => scene.getViewAngles(),
+    getSceneState: () => scene.getDebugState(),
+    getFishingState: () => ({
+      spotId: state.spotId,
+      phase: state.phase,
+      holding: state.holding,
+      pendingAction: state.pendingAction,
+      pointerLocked: state.pointerLocked,
+      gesture: state.gesture ? { ...state.gesture } : null,
+      lastGesturePower: state.lastGesturePower,
+      lastCast: state.lastCast ? { ...state.lastCast } : null,
+      ready: state.phase === 'IDLE' && state.pendingAction === null && serverNow() >= state.readyAtMs,
+      anglersLoaded: state.anglersLoaded,
+      anglerCount: state.anglers?.totalAnglers ?? 0,
+    }),
+  };
+  (window as unknown as { __tideHarbor?: typeof debugApi }).__tideHarbor = debugApi;
 }
 
 function boot(): void {
@@ -2024,6 +2055,7 @@ function boot(): void {
   if (!webglReady) {
     document.body.classList.add('no-webgl');
   }
+  exposeTestApi();
   socket = new GameSocket({
     onMessage: handleServerMessage,
     onStatus: handleSocketStatus,

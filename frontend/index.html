@@ -4,9 +4,9 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#071f2a" />
-    <meta name="description" content="潮汐渔港：一款可在浏览器中与好友实时同钓的 3D 休闲钓鱼游戏。" />
+    <meta name="description" content="潮汐渔港 V0.2：第一人称 3D 远投钓鱼游戏，鼠标环顾与挥竿，浏览其他渔夫的垂钓档案。" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>潮汐渔港 · Tide Harbor</title>
+    <title>潮汐渔港 · 第一人称远投</title>
   </head>
   <body>
     <div id="scene-fallback" aria-hidden="true">
@@ -23,7 +23,7 @@
           <div class="auth-hero">
             <div class="eyebrow eyebrow-light">
               <span class="eyebrow-dot"></span>
-              3D 多人休闲钓鱼 · 无需下载
+              第一人称 3D 远投钓鱼 · 单人垂钓
             </div>
             <div class="brand-lockup" aria-label="潮汐渔港 Tide Harbor">
               <h1 class="brand-title">
@@ -35,16 +35,16 @@
                 <span class="brand-en">TIDE<br />HARBOR</span>
               </div>
             </div>
-            <p class="hero-copy">把清晨的第一竿，<br />抛进有风、有浪、也有渔友的海。</p>
+            <p class="hero-copy">把清晨的第一竿，<br />甩进更远的那片海。</p>
             <div class="feature-chips" aria-label="游戏特色">
-              <span class="feature-chip"><span class="icon" data-icon="compass"></span>3 片海域</span>
-              <span class="feature-chip"><span class="icon" data-icon="users"></span>实时同钓</span>
-              <span class="feature-chip"><span class="icon" data-icon="waves"></span>共享鱼潮</span>
-              <span class="feature-chip"><span class="icon" data-icon="shield"></span>永久装备</span>
+              <span class="feature-chip"><span class="icon" data-icon="compass"></span>第一人称远投</span>
+              <span class="feature-chip"><span class="icon" data-icon="sparkles"></span>鼠标挥竿</span>
+              <span class="feature-chip"><span class="icon" data-icon="fish"></span>幅度越大越稀有</span>
+              <span class="feature-chip"><span class="icon" data-icon="users"></span>渔夫名录</span>
             </div>
             <p class="hero-note">
               <span class="hero-note-line"></span>
-              不必赶路。听一会儿海，等一条鱼。
+              没有联机房间，也不用等人。海很大，其他渔夫的故事都在名录里。
             </p>
           </div>
 
@@ -88,14 +88,14 @@
             </form>
             <p class="auth-security">
               <span class="icon" data-icon="shield"></span>
-              密码经过加密保存 · 装备、金币与垂钓时长会记入你的渔港档案
+              密码经过加密保存 · 金币、装备、游戏用时与渔夫进度会记入你的渔港档案
             </p>
           </div>
         </div>
         <div class="auth-footer">
-          <span>TIDE HARBOR · EST. 2026</span>
+          <span>TIDE HARBOR · FIRST-PERSON EDITION</span>
           <span class="auth-footer-center">SCENE 01 / DAWN PIER</span>
-          <span>单人垂钓，也能同海相遇</span>
+          <span>没有联机，也有同海的人</span>
         </div>
       </section>
 
@@ -105,7 +105,7 @@
             <span class="brand-seal" aria-hidden="true"><span class="icon" data-icon="anchor"></span></span>
             <div>
               <strong>潮汐渔港</strong>
-              <small>TIDE HARBOR</small>
+              <small>FIRST-PERSON EDITION</small>
             </div>
           </div>
           <div class="topbar-stats">
@@ -126,8 +126,8 @@
             <button id="btn-shop" class="btn btn-topbar" type="button" data-action="open-shop" aria-label="渔具工坊" title="渔具工坊">
               <span class="icon" data-icon="shop"></span><span class="btn-label">渔具工坊</span>
             </button>
-            <button id="btn-leaderboard" class="btn btn-topbar" type="button" data-action="open-leaderboard" aria-label="风云榜" title="风云榜">
-              <span class="icon" data-icon="trophy"></span><span class="btn-label">风云榜</span>
+            <button id="btn-anglers" class="btn btn-topbar" type="button" data-action="open-anglers" aria-label="渔夫名录" title="渔夫名录">
+              <span class="icon" data-icon="users"></span><span class="btn-label">渔夫名录</span>
             </button>
             <span class="topbar-divider" aria-hidden="true"></span>
             <div class="player-chip" title="当前登录的渔夫">
@@ -149,60 +149,71 @@
               <div id="spot-cards" class="spot-grid"></div>
               <div class="lobby-tip">
                 <span class="lobby-tip-mark">TIP</span>
-                <p>同场渔友的每一次成功收线都会为房间积攒潮汐能量；能量满格后，全房进入限时「黄金鱼潮」。</p>
+                <p>进入钓点后先点击画面锁定鼠标：移动鼠标环顾四周；<b>按住左键并挥动鼠标</b>蓄力，挥动幅度越大，落点越远，稀有鱼出现率越高。松开左键完成抛投。</p>
               </div>
             </section>
-            <aside id="lobby-aside" class="lobby-aside" aria-label="渔港大厅侧栏"></aside>
+            <aside id="lobby-aside" class="lobby-aside" aria-label="渔夫档案与同海渔友"></aside>
           </div>
         </main>
 
-        <section id="room-view" class="view room-view is-hidden" aria-label="钓场">
-          <div id="room-banner" class="room-banner glass-dark">
-            <button id="btn-leave-room" class="room-back" type="button" data-action="leave-room">
+        <section id="spot-view" class="view room-view spot-view is-hidden" aria-label="第一人称钓点">
+          <div id="spot-banner" class="room-banner glass-dark">
+            <button id="btn-leave-spot" class="room-back" type="button" data-action="leave-spot">
               <span class="icon" data-icon="arrowLeft"></span>
               <span>返回大厅</span>
             </button>
             <div class="room-title-wrap">
-              <span id="room-kicker" class="mini-label">DAWN PIER</span>
-              <h2 id="room-title">晨雾码头</h2>
+              <span id="spot-kicker" class="mini-label">DAWN PIER</span>
+              <h2 id="spot-title">晨雾码头</h2>
             </div>
-            <div id="room-meta" class="room-meta"></div>
+            <div id="spot-meta" class="room-meta"></div>
           </div>
 
-          <div id="tide-widget" class="tide-widget glass-dark" aria-live="polite"></div>
-
-          <button id="btn-sidebar" class="btn btn-sidebar-toggle glass-dark" type="button" data-action="sidebar-toggle" aria-label="打开同场渔友和聊天">
-            <span class="icon" data-icon="users"></span>
-            <span>渔友与聊天</span>
-            <span id="sidebar-unread-dot" class="unread-dot is-hidden"></span>
-          </button>
-
-          <aside id="room-sidebar" class="room-sidebar glass-dark" aria-label="同场渔友、动态和聊天">
-            <div class="sidebar-head">
-              <div>
-                <span class="mini-label">ROOM LIVE</span>
-                <h3>渔友与动态</h3>
+          <div id="pointer-capture" class="pointer-capture" role="button" tabindex="0" aria-label="点击画面进入第一视角" data-action="lock-pointer">
+            <div class="pointer-card glass-dark">
+              <span id="capture-kicker" class="mini-label">FIRST-PERSON ANGLING</span>
+              <div class="pointer-icon" aria-hidden="true"><span class="icon" data-icon="compass"></span></div>
+              <h2 id="capture-title">点击画面，进入第一视角</h2>
+              <p id="capture-desc">移动鼠标环顾四周；按住左键挥动鼠标甩竿；松开左键完成抛投。</p>
+              <div class="pointer-tips">
+                <span><b>移动鼠标</b>环顾视野</span>
+                <span><b>按住左键 + 移动</b>挥竿，幅度越大越远</span>
+                <span><b>松开左键</b>抛投</span>
+                <span><b>Esc</b>释放鼠标</span>
               </div>
-              <button id="btn-sidebar-close" class="icon-btn sidebar-close" type="button" data-action="sidebar-close" aria-label="关闭侧栏">
-                <span class="icon" data-icon="close"></span>
-              </button>
+              <button id="btn-lock-pointer" class="btn btn-primary pointer-button" type="button" data-action="lock-pointer">进入第一视角</button>
             </div>
-            <div class="sidebar-tabs" role="tablist" aria-label="房间面板">
-              <button id="sidebar-tab-activity" class="sidebar-tab is-active" type="button" role="tab" aria-selected="true" data-action="sidebar-tab" data-tab="activity">同场动态</button>
-              <button id="sidebar-tab-chat" class="sidebar-tab" type="button" role="tab" aria-selected="false" data-action="sidebar-tab" data-tab="chat">渔友聊天 <span id="chat-unread-dot" class="unread-dot is-hidden"></span></button>
-            </div>
-            <div id="sidebar-body" class="sidebar-body"></div>
-          </aside>
+          </div>
 
-          <section id="fishing-hud" class="fishing-hud glass-dark" aria-label="钓鱼操作">
+          <div id="reticle" class="reticle is-hidden" aria-hidden="true"></div>
+
+          <aside id="spot-anglers" class="spot-anglers glass-dark" aria-label="同海渔友档案"></aside>
+
+          <section id="fishing-hud" class="fishing-hud glass-dark" aria-label="第一人称钓鱼操作">
             <div class="hud-copy">
-              <span id="hud-eyebrow" class="eyebrow eyebrow-gold">READY TO CAST</span>
-              <h3 id="hud-title">海面很安静，抛一竿吧</h3>
-              <p id="hud-desc">按空格或点击按钮抛竿。留意浮漂，咬钩后要立刻提竿。</p>
+              <span id="hud-eyebrow" class="eyebrow eyebrow-gold">FIRST-PERSON ANGLING</span>
+              <h3 id="hud-title">准备好，甩出今天的第一竿</h3>
+              <p id="hud-desc">按住鼠标左键并挥动鼠标甩竿。幅度越大，甩得越远，越容易遇到稀有鱼。松开左键完成抛投。</p>
             </div>
+
+            <div id="gesture-panel" class="gesture-panel">
+              <div class="gesture-head">
+                <span class="gesture-label">甩竿幅度</span>
+                <strong id="gesture-power-value">0%</strong>
+              </div>
+              <div class="gesture-track" role="progressbar" aria-label="甩竿幅度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                <div id="gesture-fill" class="gesture-fill"></div>
+                <span class="gesture-threshold" aria-hidden="true"></span>
+              </div>
+              <div class="gesture-meta">
+                <span id="gesture-distance">预计落点 5.0 m</span>
+                <span id="gesture-rarity">远投稀有加成 +0%</span>
+              </div>
+            </div>
+
             <div id="fight-panel" class="fight-panel is-hidden" aria-label="收线状态">
               <div class="fight-head">
-                <span id="fight-fish-name">大鱼上钩了</span>
+                <strong id="fight-fish-name">有鱼上钩了</strong>
                 <span id="fight-fish-meta" class="fight-meta"></span>
               </div>
               <div class="meter-row">
@@ -216,12 +227,10 @@
                 <strong id="tension-value">0%</strong>
               </div>
             </div>
-            <div class="hud-action-row">
-              <button id="action-button" class="action-button" type="button" aria-describedby="hud-desc">
-                <span id="action-label">抛竿</span>
-                <span class="action-key">SPACE</span>
-              </button>
-              <span id="hud-hint" class="hud-hint">空格 / 点击</span>
+
+            <div class="hud-hint-row">
+              <span id="hud-hint" class="hud-hint">按住左键并移动鼠标甩竿 · 幅度越大越远</span>
+              <span id="hud-input-state" class="hud-input-state">鼠标已锁定</span>
             </div>
           </section>
         </section>

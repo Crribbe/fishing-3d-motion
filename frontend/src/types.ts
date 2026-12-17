@@ -1,9 +1,7 @@
 export type Rarity = 'COMMON' | 'UNCOMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 export type Slot = 'ROD' | 'LINE' | 'BAIT';
 export type Phase = 'IDLE' | 'CASTING' | 'BITE' | 'FIGHTING';
-export type ServerPhase = 'idle' | 'casting' | 'bite' | 'fighting';
-export type ModalKind = 'shop' | 'leaderboard' | 'catch' | null;
-export type SidebarTab = 'activity' | 'chat';
+export type ModalKind = 'shop' | 'anglers' | 'catch' | null;
 export type ShopFilter = Slot;
 
 export interface RarityInfo {
@@ -11,7 +9,6 @@ export interface RarityInfo {
   label: string;
   color: string;
   baseWeight: number;
-  tideEnergy: number;
 }
 
 export interface FishDef {
@@ -56,6 +53,10 @@ export interface Catalog {
   items: ItemDef[];
   rarities: RarityInfo[];
   strikeWindowBaseMs: number;
+  castMinPowerPermille: number;
+  castRareBonusMax: number;
+  castMinDistanceMeters: number;
+  castMaxDistanceMeters: number;
 }
 
 export interface LoadoutStats {
@@ -84,70 +85,23 @@ export interface Player {
   loadout: LoadoutStats;
 }
 
-export interface RoomSummary {
-  id: string;
-  occupancy: number;
-  capacity: number;
-  minCatches: number;
-}
-
-export interface LeaderboardEntry {
-  rank: number;
+export interface AnglerSummary {
   userId: number;
   username: string;
+  level: number;
+  playTimeSeconds: number;
   totalCatches: number;
   biggestWeightG: number;
-  playTimeSeconds: number;
+  discoveredFish: number;
+  unlockedSpots: number;
+  rodId: string;
+  lineId: string;
+  baitId: string;
 }
 
-export interface Leaderboard {
-  catches: LeaderboardEntry[];
-  biggest: LeaderboardEntry[];
-  playTime: LeaderboardEntry[];
-}
-
-export interface ChatEntry {
-  id: number;
-  userId: number;
-  username: string;
-  text: string;
-  sentAtMs: number;
-}
-
-export interface FeedEntry {
-  id: number;
-  userId: number;
-  username: string;
-  fishId: string;
-  fishName: string;
-  rarity: Rarity;
-  weightGrams: number;
-  valueCoins: number;
-  caughtAtMs: number;
-}
-
-export interface RoomPlayer {
-  userId: number;
-  username: string;
-  phase: ServerPhase;
-}
-
-export interface Tide {
-  energy: number;
-  threshold: number;
-  active: boolean;
-  endsAtMs: number;
-  rareBonus: number;
-  durationMs: number;
-}
-
-export interface RoomState {
-  roomId: string;
-  capacity: number;
-  players: RoomPlayer[];
-  messages: ChatEntry[];
-  feed: FeedEntry[];
-  tide: Tide;
+export interface AnglerDirectory {
+  totalAnglers: number;
+  anglers: AnglerSummary[];
 }
 
 export interface Fish {
@@ -158,13 +112,6 @@ export interface Fish {
   valueCoins: number;
 }
 
-export interface FightState {
-  fish: Fish;
-  tension: number;
-  progress: number;
-  reeling: boolean;
-}
-
 export interface CaughtMessage {
   fish: Fish;
   valueCoins: number;
@@ -172,7 +119,10 @@ export interface CaughtMessage {
   personalBest: boolean;
   player: Player;
   readyAtMs: number;
-  tideTriggered: boolean;
+  spotId: string;
+  castPowerPermille: number;
+  castDistanceMeters: number;
+  castRarityBonus: number;
 }
 
 export interface AuthResult {
@@ -180,21 +130,9 @@ export interface AuthResult {
   player: Player;
 }
 
-export interface ToastAction {
-  label: string;
-  run: () => void;
-}
-
-export interface ToastOptions {
-  tone?: 'info' | 'success' | 'warn' | 'error';
-  duration?: number;
-  action?: ToastAction;
-}
-
 export interface ModalState {
   kind: ModalKind;
   shopFilter: ShopFilter;
-  leaderboardTab: 'catches' | 'biggest' | 'playTime';
 }
 
 export const SLOT_LABELS: Record<Slot, string> = {
@@ -214,4 +152,3 @@ export const SLOT_ICONS: Record<Slot, string> = {
   LINE: '🧵',
   BAIT: '🪱',
 };
-
