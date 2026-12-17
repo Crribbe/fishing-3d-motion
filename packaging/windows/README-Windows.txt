@@ -35,7 +35,7 @@
   - 也可通过环境变量 FISHING_DB_URL / FISHING_DB_USER / FISHING_DB_PASSWORD
     指向已有 MySQL；表结构由 Flyway 自动迁移；
   - 本压缩包不包含 MySQL 程序、数据和账号，也不含系统的其他运行环境；
-  - 需要空白库或初始化细节请查看仓库 README.md 的「2.2 初始化数据库」。
+  - 需要空白库或初始化细节请查看仓库 GAME_GUIDE.md 的「2.2 初始化数据库」。
 
 四、常见问题
 ------------
@@ -50,5 +50,5 @@
 
 五、更多说明
 ------------
-完整说明、玩法公式、接口协议和验收记录在仓库根目录的 README.md、GAME_PROPOSAL.md 与
+完整说明、玩法公式、接口协议和验收记录在仓库根目录的 GAME_GUIDE.md、GAME_PROPOSAL.md 与
 docs\PROTOCOL.md。本 exe 由 JDK 21 jpackage 制作，内置 Spring Boot 3.4.1 应用和精简 Java 运行时。

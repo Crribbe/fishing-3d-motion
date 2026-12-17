@@ -154,4 +154,4 @@
 
 ---
 
-相关文档：[README](../README.md) · [GAME_PROPOSAL.md](../GAME_PROPOSAL.md) · [PROTOCOL.md](PROTOCOL.md)
+相关文档：[GAME_GUIDE.md](../GAME_GUIDE.md) · [GAME_PROPOSAL.md](../GAME_PROPOSAL.md) · [PROTOCOL.md](PROTOCOL.md)

@@ -1,7 +1,7 @@
 # 《潮汐渔港》V0.2 · 第一人称远投版方案
 
 > 状态：**已实现并通过本地验收**（2026-12-17）。
-> 本文是 V0.2 的产品方案与验收口径；实际运行方式、默认数值、测试结果以 [README.md](README.md) 为准，REST/WS 字段以 [docs/PROTOCOL.md](docs/PROTOCOL.md) 为准。
+> 本文是 V0.2 的产品方案与验收口径；实际运行方式、默认数值、测试结果以 [GAME_GUIDE.md](GAME_GUIDE.md) 为准，REST/WS 字段以 [docs/PROTOCOL.md](docs/PROTOCOL.md) 为准。
 
 ---
 
@@ -178,7 +178,7 @@ V0.2 是单人游戏，但一竿里的等待、咬钩窗口、逐 tick 的张力
 
 ### 6.1 自动化验收（已通过）
 
-- 后端 `mvn test`：**23 个测试全部通过**（目录、鱼权重、拉锯、仓储事务/用时/名录、真实 Spring Boot + WebSocket + MySQL 的单人 E2E）。详见 [README 第 5 节](README.md#5-测试与验收)。
+- 后端 `mvn test`：**23 个测试全部通过**（目录、鱼权重、拉锯、仓储事务/用时/名录、真实 Spring Boot + WebSocket + MySQL 的单人 E2E）。详见 [GAME_GUIDE 第 5 节](GAME_GUIDE.md#5-测试与验收)。
 - 浏览器 smoke（`frontend/e2e/smoke.mjs`，Edge 无头 + 真实 Pointer Lock + 真实鼠标事件）：点击大厅「进入第一视角」后**首次点击即锁定**、HUD 直接显示（无需二次点击）；模拟 `Esc` 释放鼠标后出现恢复覆盖层，点击空白处重新锁定。Bob 完成一竿后登出；Alice 看到 Bob 的离线档案；Alice 环顾（yaw/pitch 实测变化并受范围限制）、极小挥竿被取消、完成多次中/满幅抛投与拉锯，并验证 **476‰ → 1000‰、11.19 m → 18.00 m、+38% → +80%**；买鲜虾秘饵并装备；打开名录检查双方进度；退出再登录验证金币/装备/用时持久化；手机大厅无横向溢出。另在独立上下文注入 `requestPointerLock` 拒绝，验证**自动兼容模式**仍可环顾、蓄力并成功发出 CAST。详见 README 第 5.2 节。
 
 ### 6.2 手工验收清单
@@ -207,7 +207,7 @@ V0.2 是单人游戏，但一竿里的等待、咬钩窗口、逐 tick 的张力
 - 后端：`mvn -B -ntp test` → `Tests run: 23, Failures: 0, Errors: 0, Skipped: 0`。
 - 前端：`pnpm --dir frontend build` 通过（`tsc --noEmit` + Vite）。
 - 浏览器：`pnpm smoke` 全通过（最新一次：点击进入后首次即锁定；Alice 2 条，金币购买前后 300→210，中等→满幅 476‰→1000‰，11.19 m→18.00 m；Bob 离线档案可见；手机无横向溢出；**Pointer Lock 被拒绝时自动兼容模式通过**）。截图在 `docs/screenshots/`（含 `compat-mode.png`）。
-- 交付：任务分支 `feat/wjj/fishing-first-person`；更新后的 `README.md`、`GAME_PROPOSAL.md`、`docs/PROTOCOL.md`、`docs/ASSET_GUIDE.md`、截图与构建 JAR `target/tide-harbor-0.1.0.jar`。
+- 交付：任务分支 `feat/wjj/fishing-first-person`；更新后的 `GAME_GUIDE.md`（原游戏 README）、`GAME_PROPOSAL.md`、`docs/PROTOCOL.md`、`docs/ASSET_GUIDE.md`、截图与构建 JAR `target/tide-harbor-0.1.0.jar`。
 - Windows EXE：`scripts/build-exe.cmd` 使用 JDK 21 `jpackage` 生成 `release/TideHarbor/TideHarbor.exe`（内置精简 Java 21 运行时与完整应用 JAR），压缩包 `release/TideHarbor-Windows-x64.zip`。实际启动 EXE 后 `/api/health` 为 `database: up`，浏览器通过该 EXE 服务完成注册、自动锁定鼠标、环顾、蓄力与 CAST（`powerPermille=1000`、`distanceMeters=18.0`、`rarityBonus=0.8`）；仍依赖本机 MySQL 8（未打包 MySQL）。临时目录已通过 `-Djava.io.tmpdir=$APPDIR` 放在可写的 app 目录，并实际验证。
 
 ---
