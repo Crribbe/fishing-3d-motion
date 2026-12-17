@@ -81,6 +81,19 @@
   .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
   .num { font-variant-numeric: tabular-nums; }
 
+  .phase2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .gauge-wrap { display: flex; justify-content: center; margin: 4px 0 8px; }
+  canvas.gauge { display: block; width: 100%; max-width: 320px; height: 150px; }
+  .event-log { max-height: 300px; overflow-y: auto; font-size: 12px; line-height: 1.7; }
+  .event-row { display: flex; align-items: baseline; gap: 8px; padding: 1px 0; border-bottom: 1px solid var(--grid); }
+  .event-time { color: var(--text-2); font-variant-numeric: tabular-nums; }
+  .event-name { display: inline-block; min-width: 44px; font-weight: 600; }
+  .event-name.cast { color: var(--series-1); }
+  .event-name.lift { color: var(--series-2); }
+  .event-name.reel { color: var(--series-3); }
+  .event-name.calib { color: var(--text-2); }
+  .event-detail { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
   .charts { display: grid; grid-template-columns: 1fr; gap: 12px; }
   @media (min-width: 900px) { .charts { grid-template-columns: 1fr 1fr; } }
   .chart-card { margin: 0; padding: 12px 16px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
@@ -157,6 +170,22 @@
       <div class="row"><span class="axis">α</span><span class="num" id="oriA">—</span></div>
       <div class="row"><span class="axis">β</span><span class="num" id="oriB">—</span></div>
       <div class="row"><span class="axis">γ</span><span class="num" id="oriG">—</span></div>
+    </div>
+  </section>
+
+  <section class="phase2">
+    <div class="card">
+      <h2>鱼竿姿态 <span class="muted">pose · PC 端互补滤波解算</span></h2>
+      <div class="gauge-wrap"><canvas id="rodGauge" class="gauge" aria-label="鱼竿姿态示意图"></canvas></div>
+      <div class="row"><span class="axis">竿仰角 rod_tilt</span><span class="num" id="poseTilt">—</span></div>
+      <div class="row"><span class="axis">竿朝向 rod_dir</span><span class="num" id="poseDir">—</span></div>
+      <div class="row"><span class="axis">收线转速 roll_rate</span><span class="num" id="poseRollRate">—</span></div>
+      <div class="row"><span class="axis">累计转角 roll_deg</span><span class="num" id="poseRollDeg">—</span></div>
+      <div class="row"><span class="axis">解算质量</span><span class="num" id="poseQuality">—</span></div>
+    </div>
+    <div class="card">
+      <h2>动作事件 <span class="muted">最近 20 条</span></h2>
+      <div id="eventLog" class="event-log"></div>
     </div>
   </section>
 
@@ -446,11 +475,65 @@
     lastMotion: null,
     lastOrient: null,
     lastStats: null,
+    lastPose: null,
+    eventLog: [],
     lastMotionAt: 0,
     motionInSecond: 0,
     arrivalRate: 0,
     tilt: null
   };
+
+  var EVENT_LOG_MAX = 20;
+
+  function formatLogDetail(ev) {
+    if (!ev.detail) return '';
+    var d = ev.detail;
+    if (ev.name === 'reel' && d.phase === 'tick') {
+      return 'tick dir=' + d.direction + ' ' + d.deg + '° ' + d.hz + 'Hz';
+    }
+    if (ev.name === 'reel' && d.phase === 'start') return 'start（' + d.half_turns + ' 个半圈 · ' + d.hz + 'Hz）';
+    if (ev.name === 'reel' && d.phase === 'stop') return 'stop';
+    if (ev.name === 'cast') return '后摆峰值 ' + d.peak_back_dps + '°/s · 前摆 ' + d.fwd_speed_dps + '°/s · ' + d.duration_ms + 'ms';
+    if (ev.name === 'lift') return '峰值 ' + d.peak_gyro_dps + '°/s' + (d.jerk !== null && d.jerk !== undefined ? ' · jerk ' + d.jerk : '');
+    return '';
+  }
+
+  function addEvent(m) {
+    var entry = { t: m.t, name: m.name, confidence: m.confidence, detail: m.detail, calib: null };
+    state.eventLog.unshift(entry);
+    if (state.eventLog.length > EVENT_LOG_MAX) state.eventLog.pop();
+  }
+
+  function addCalibEvent(m) {
+    state.eventLog.unshift({
+      t: m.t, name: 'calib', confidence: null,
+      detail: m.state === 'done'
+        ? '校准完成（零偏 ' + JSON.stringify(m.result && m.result.gyro_bias) + '）'
+        : m.state === 'failed' ? '校准失败：' + m.reason : '校准开始（竖直握竿静止 3 秒）',
+      calib: m.state
+    });
+    if (state.eventLog.length > EVENT_LOG_MAX) state.eventLog.pop();
+  }
+
+  function renderEventLog() {
+    var el = $('eventLog');
+    if (!state.eventLog.length) {
+      el.textContent = '等待动作事件…（抛竿 / 提竿 / 收线）';
+      return;
+    }
+    var html = '';
+    state.eventLog.forEach(function (e) {
+      var t = (e.t / 1000).toFixed(1) + 's';
+      var conf = e.confidence !== null && e.confidence !== undefined ? ' ' + Math.round(e.confidence * 100) + '%' : '';
+      var name = e.name + (e.name === 'reel' && e.detail ? '·' + e.detail.phase : '');
+      html += '<div class="event-row">' +
+        '<span class="event-time">' + t + '</span>' +
+        '<span class="event-name ' + e.name + '">' + name + conf + '</span>' +
+        '<span class="event-detail">' + formatLogDetail(e) + '</span>' +
+        '</div>';
+    });
+    el.innerHTML = html;   // 事件详情由本地消息解析生成，不经用户输入
+  }
 
   var accChart = new TimeSeriesChart($('accChart'), { labels: ['x', 'y', 'z'], unit: 'm/s²', defaultRange: 10 });
   var gyroChart = new TimeSeriesChart($('gyroChart'), { labels: ['α', 'β', 'γ'], unit: '°/s', defaultRange: 50 });
@@ -493,6 +576,15 @@
       case 'stats':
         state.lastStats = msg;
         break;
+      case 'pose':
+        state.lastPose = msg;
+        break;
+      case 'event':
+        addEvent(msg);
+        break;
+      case 'calib':
+        addCalibEvent(msg);
+        break;
     }
   }
 
@@ -533,6 +625,96 @@
     $('oriA').textContent = fmt(o.alpha);
     $('oriB').textContent = fmt(o.beta);
     $('oriG').textContent = fmt(o.gamma);
+
+    var p = state.lastPose || {};
+    $('poseTilt').textContent = fmt(p.rod_tilt, 1);
+    $('poseDir').textContent = fmt(p.rod_dir, 1);
+    $('poseRollRate').textContent = fmt(p.roll_rate, 1);
+    $('poseRollDeg').textContent = fmt(p.roll_deg, 0);
+    $('poseQuality').textContent = p.quality || '—';
+    renderEventLog();
+  }
+
+  // ------------------------------------------------------------------ 鱼竿示意图
+  // 竿仰角 rod_tilt（0 = 水平，+90 = 竖直朝上）+ 绕竿累计转角 roll_deg 驱动线轮辐条
+  function drawGauge() {
+    var canvas = $('rodGauge');
+    if (!canvas) return;
+    var ctx = canvas.getContext('2d');
+    var dpr = window.devicePixelRatio || 1;
+    var W = canvas.clientWidth, H = canvas.clientHeight;
+    if (!W || !H) return;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    var colors = {
+      text: css('--text'), text2: css('--text-2'), grid: css('--grid'),
+      axis: css('--axis'), series1: css('--series-1')
+    };
+
+    var cx = W / 2, cy = H - 26;
+    var rodLen = Math.min(W, H) * 0.46;
+    var p = state.lastPose || {};
+    var tilt = (typeof p.rod_tilt === 'number' && isFinite(p.rod_tilt)) ? p.rod_tilt : null;
+
+    // 水面（水平基准）
+    ctx.strokeStyle = colors.grid;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(cx - rodLen - 20, cy + 18);
+    ctx.quadraticCurveTo(cx, cy + 14, cx + rodLen + 20, cy + 18);
+    ctx.stroke();
+
+    if (tilt === null) {
+      ctx.fillStyle = colors.text2;
+      ctx.textAlign = 'center';
+      ctx.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('等待姿态数据…', cx, cy - 40);
+      return;
+    }
+
+    // 竿（从水平逆时针转 rod_tilt；canvas y 向下，所以取负角）
+    var rad = -tilt * Math.PI / 180;
+    var tipX = cx + rodLen * Math.cos(rad);
+    var tipY = cy + rodLen * Math.sin(rad);
+    ctx.strokeStyle = colors.text;
+    ctx.lineWidth = 3;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+
+    // 线轮（握把处）+ 按 roll_deg 旋转的辐条
+    var reelX = cx + rodLen * 0.28 * Math.cos(rad);
+    var reelY = cy + rodLen * 0.28 * Math.sin(rad);
+    ctx.beginPath();
+    ctx.arc(reelX, reelY, 11, 0, Math.PI * 2);
+    ctx.strokeStyle = colors.text2;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    var roll = (typeof p.roll_deg === 'number' && isFinite(p.roll_deg)) ? p.roll_deg : 0;
+    var spoke = roll * Math.PI / 180;
+    ctx.strokeStyle = colors.series1;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(reelX, reelY);
+    ctx.lineTo(reelX + 9 * Math.cos(spoke), reelY + 9 * Math.sin(spoke));
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(reelX, reelY, 2.5, 0, Math.PI * 2);
+    ctx.fillStyle = colors.text;
+    ctx.fill();
+
+    // 仰角标注
+    ctx.fillStyle = colors.text2;
+    ctx.textAlign = 'left';
+    ctx.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.fillText(tilt.toFixed(0) + '°', tipX + 6, tipY);
   }
 
   // ------------------------------------------------------------------ 连接
@@ -596,6 +778,7 @@
   function loop(ts) {
     accChart.draw(ts);
     gyroChart.draw(ts);
+    drawGauge();
     requestAnimationFrame(loop);
   }
 
