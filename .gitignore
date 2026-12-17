@@ -3,6 +3,7 @@ target/
 frontend/dist/
 frontend/node_modules/
 frontend/.vite/
+release/
 
 # Local configuration and secrets
 .env
@@ -24,4 +25,3 @@ logs/
 
 # Local screenshots / temporary artifacts
 .tmp/
-
