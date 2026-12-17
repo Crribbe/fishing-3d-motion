@@ -419,8 +419,8 @@ rareBonusForDraw   = spot.rareBonus + castRarityBonus
 ```js
 window.__tideHarbor.getViewAngles()   // { yaw, pitch }（弧度，第一人称）
 window.__tideHarbor.getSceneState()   // { mode, bobberMode, charging, chargePower, reeling }
-window.__tideHarbor.getFishingState() // { spotId, phase, holding, pendingAction, pointerLocked,
+window.__tideHarbor.getFishingState() // { spotId, phase, holding, pendingAction, pointerLocked, compatMode,
                                       //   gesture?, lastCast?, ready, anglersLoaded, anglerCount }
 ```
 
-这些对象只读、不包含令牌/密码，不参与规则判定；`frontend/e2e/smoke.mjs` 用它们验证 Pointer Lock、视角旋转、手势/落点数据与阶段切换。正式联调请以本文档的真实 HTTP/WS 帧为准。
+这些对象只读、不包含令牌/密码，不参与规则判定；`frontend/e2e/smoke.mjs` 用它们验证 Pointer Lock、视角旋转、手势/落点数据与阶段切换。`compatMode` 表示浏览器拒绝了 Pointer Lock、客户端已切换为无需锁定鼠标的兼容输入（鼠标在水面移动环顾 / 按住左键拖动甩竿）；该模式只改变客户端输入方式，发出的仍是同一套 `CAST` / `STRIKE` / `REEL_*` WebSocket 指令与服务器校验。正式联调请以本文档的真实 HTTP/WS 帧为准。
