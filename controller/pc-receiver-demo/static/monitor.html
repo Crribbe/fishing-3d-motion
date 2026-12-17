@@ -92,6 +92,7 @@
   .event-name.lift { color: var(--series-2); }
   .event-name.reel { color: var(--series-3); }
   .event-name.calib { color: var(--text-2); }
+  .event-name.label { color: var(--text-2); }
   .event-detail { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
   .charts { display: grid; grid-template-columns: 1fr; gap: 12px; }
@@ -584,6 +585,14 @@
         break;
       case 'calib':
         addCalibEvent(msg);
+        break;
+      case 'label':
+        state.eventLog.unshift({
+          t: msg.t, name: 'label', confidence: null,
+          detail: '人工打点：' + (msg.name || ''),
+          calib: null
+        });
+        if (state.eventLog.length > EVENT_LOG_MAX) state.eventLog.pop();
         break;
     }
   }
