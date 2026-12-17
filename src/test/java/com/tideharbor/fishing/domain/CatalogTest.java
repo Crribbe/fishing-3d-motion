@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.util.HashSet;
 import java.util.Set;
 
+import com.tideharbor.fishing.config.FishingProperties;
 import org.junit.jupiter.api.Test;
 
 class CatalogTest {
@@ -45,5 +46,17 @@ class CatalogTest {
         assertThat(Catalog.requireSpot("coral_bay").minCatches()).isEqualTo(5);
         assertThat(Catalog.requireSpot("abyss_bay").minCatches()).isEqualTo(15);
     }
-}
 
+    @Test
+    void catalogExposesTheFirstPersonCastAndSinglePlayerRules() {
+        FishingProperties properties = new FishingProperties();
+        CatalogData data = Catalog.data(properties);
+        assertThat(data.strikeWindowBaseMs()).isEqualTo(1700);
+        assertThat(data.castMinPowerPermille()).isEqualTo(120);
+        assertThat(data.castRareBonusMax()).isEqualTo(0.80);
+        assertThat(data.castMinDistanceMeters()).isEqualTo(5.0);
+        assertThat(data.castMaxDistanceMeters()).isEqualTo(18.0);
+        assertThat(data.spots()).hasSize(3);
+        assertThat(data.items()).hasSize(9);
+    }
+}

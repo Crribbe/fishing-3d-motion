@@ -10,8 +10,9 @@ import com.tideharbor.fishing.ApiException;
 import com.tideharbor.fishing.GameRuleException;
 import com.tideharbor.fishing.domain.HookedFish;
 import com.tideharbor.fishing.domain.Rarity;
+import com.tideharbor.fishing.dto.AnglerDirectoryDto;
+import com.tideharbor.fishing.dto.AnglerSummaryDto;
 import com.tideharbor.fishing.dto.CatchSettlement;
-import com.tideharbor.fishing.dto.LeaderboardDto;
 import com.tideharbor.fishing.dto.PlayerDto;
 import com.tideharbor.fishing.service.AuthService;
 import org.junit.jupiter.api.BeforeEach;
@@ -168,7 +169,7 @@ class GameRepositoryIntegrationTest {
     }
 
     @Test
-    void catchRewardUpdatesWalletStatsHistoryAndLeaderboardsAtomically() {
+    void catchRewardUpdatesWalletStatsHistoryAndAnglerDirectoryAtomically() {
         AuthService.AuthResult first = authService.register("第一钓手", "Password!1");
         AuthService.AuthResult second = authService.register("第二钓手", "Password!1");
 
@@ -199,14 +200,66 @@ class GameRepositoryIntegrationTest {
         assertThat(((Number) catchRow.get("value_coins")).intValue()).isEqualTo(12);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM catches", Integer.class)).isEqualTo(3);
 
-        LeaderboardDto boards = repository.leaderboard(10);
-        assertThat(boards.catches()).hasSize(2);
-        assertThat(boards.catches().get(0).username()).isEqualTo("第一钓手");
-        assertThat(boards.catches().get(0).rank()).isEqualTo(1);
-        assertThat(boards.catches().get(0).totalCatches()).isEqualTo(2);
-        assertThat(boards.biggest().get(0).username()).isEqualTo("第二钓手");
-        assertThat(boards.biggest().get(0).biggestWeightG()).isEqualTo(2000);
-        assertThat(boards.playTime()).isEmpty();
+        AnglerDirectoryDto directory = repository.anglerDirectory(10);
+        assertThat(directory.totalAnglers()).isEqualTo(2);
+        assertThat(directory.anglers()).extracting(AnglerSummaryDto::username)
+                .containsExactly("第一钓手", "第二钓手");
+        AnglerSummaryDto firstAngler = directory.anglers().get(0);
+        assertThat(firstAngler.totalCatches()).isEqualTo(2);
+        assertThat(firstAngler.biggestWeightG()).isEqualTo(800);
+        assertThat(firstAngler.playTimeSeconds()).isZero();
+        assertThat(firstAngler.discoveredFish()).isEqualTo(1);
+        assertThat(firstAngler.unlockedSpots()).isEqualTo(1);
+        assertThat(firstAngler.level()).isEqualTo(1);
+        assertThat(firstAngler.rodId()).isEqualTo("rod_bamboo");
+        assertThat(directory.anglers().get(1).username()).isEqualTo("第二钓手");
+        assertThat(directory.anglers().get(1).biggestWeightG()).isEqualTo(2000);
+        assertThat(directory.anglers().get(1).discoveredFish()).isEqualTo(1);
+    }
+
+    @Test
+    void anglerDirectoryReportsLevelCollectionSpotsEquipmentAndLimit() {
+        AuthService.AuthResult veteran = authService.register("进阶渔夫", "Password!1");
+        AuthService.AuthResult rookie = authService.register("新来的渔夫", "Password!1");
+        long userId = veteran.player().id();
+        repository.purchaseItem(userId, "bait_shrimp", 2L);
+        repository.equipItem(userId, "bait_shrimp", 3L);
+
+        HookedFish[] fiveFish = {
+                new HookedFish("crucian", "银鳞小鲫", Rarity.COMMON, 300, 8, 0.55),
+                new HookedFish("green_bass", "青尾鲈", Rarity.COMMON, 700, 14, 0.7),
+                new HookedFish("orange_carp", "橙鳍鲤", Rarity.UNCOMMON, 1500, 30, 0.82),
+                new HookedFish("moon_eel", "月光鳗", Rarity.RARE, 2500, 84, 1.02),
+                new HookedFish("amber_koi", "琥珀锦鲤", Rarity.EPIC, 6000, 180, 1.2)
+        };
+        for (int i = 0; i < fiveFish.length; i++) {
+            repository.recordCatch(userId, "dawn_pier", fiveFish[i], 100L + i);
+        }
+
+        AnglerDirectoryDto directory = repository.anglerDirectory(10);
+        assertThat(directory.totalAnglers()).isEqualTo(2);
+        AnglerSummaryDto pro = directory.anglers().get(0);
+        assertThat(pro.username()).isEqualTo("进阶渔夫");
+        assertThat(pro.level()).isEqualTo(2);
+        assertThat(pro.totalCatches()).isEqualTo(5);
+        assertThat(pro.discoveredFish()).isEqualTo(5);
+        assertThat(pro.unlockedSpots()).isEqualTo(2);
+        assertThat(pro.biggestWeightG()).isEqualTo(6000);
+        assertThat(pro.playTimeSeconds()).isZero();
+        assertThat(pro.baitId()).isEqualTo("bait_shrimp");
+        assertThat(pro.rodId()).isEqualTo("rod_bamboo");
+        AnglerSummaryDto newcomer = directory.anglers().get(1);
+        assertThat(newcomer.username()).isEqualTo("新来的渔夫");
+        assertThat(newcomer.level()).isEqualTo(1);
+        assertThat(newcomer.totalCatches()).isZero();
+        assertThat(newcomer.discoveredFish()).isZero();
+        assertThat(newcomer.unlockedSpots()).isEqualTo(1);
+        assertThat(newcomer.baitId()).isEqualTo("bait_dough");
+
+        AnglerDirectoryDto limited = repository.anglerDirectory(1);
+        assertThat(limited.totalAnglers()).isEqualTo(2);
+        assertThat(limited.anglers()).hasSize(1);
+        assertThat(limited.anglers().get(0).username()).isEqualTo("进阶渔夫");
     }
 
     @Test
@@ -240,9 +293,9 @@ class GameRepositoryIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM play_sessions WHERE user_id = ?", Integer.class, userId))
                 .isEqualTo(2);
 
-        LeaderboardDto boards = repository.leaderboard(10);
-        assertThat(boards.playTime()).hasSize(1);
-        assertThat(boards.playTime().get(0).username()).isEqualTo("计时测试员");
-        assertThat(boards.playTime().get(0).playTimeSeconds()).isEqualTo(19);
+        AnglerDirectoryDto directory = repository.anglerDirectory(10);
+        assertThat(directory.anglers()).hasSize(1);
+        assertThat(directory.anglers().get(0).username()).isEqualTo("计时测试员");
+        assertThat(directory.anglers().get(0).playTimeSeconds()).isEqualTo(19);
     }
 }

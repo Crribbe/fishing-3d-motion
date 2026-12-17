@@ -17,12 +17,12 @@ fishing:
   fight-timeout-ms: 45000
   starter-coins: 500
   playtime-flush-ms: 150
-  tide-threshold: 1
-  tide-duration-ms: 3000
-  chat-min-interval-ms: 0
+  cast-min-power-permille: 120
+  cast-rare-bonus-max: 0.80
+  cast-min-distance-meters: 5.0
+  cast-max-distance-meters: 18.0
 
 logging:
   level:
     root: WARN
     com.tideharbor.fishing: INFO
-

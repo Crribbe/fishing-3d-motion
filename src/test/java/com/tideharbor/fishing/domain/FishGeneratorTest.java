@@ -52,14 +52,15 @@ class FishGeneratorTest {
     }
 
     @Test
-    void spotBonusAndGoldenTideBothIncreaseHighRarityOdds() {
+    void spotBonusAndCastDistanceBonusBothIncreaseHighRarityOdds() {
         SpotDef spot = Catalog.requireSpot("dawn_pier");
         int rolls = 120_000;
         long neutral = highRarityCount(spot, 0.0, 0.0, rolls, 7L);
-        long boosted = highRarityCount(spot, 0.0, 0.45, rolls, 7L);
-        long golden = highRarityCount(spot, 0.0, 1.05, rolls, 7L);
+        long boosted = highRarityCount(spot, 0.0, 0.30, rolls, 7L);
+        long fullSwing = highRarityCount(spot, 0.0, 0.80, rolls, 7L);
         assertThat(boosted).isGreaterThan((long) (neutral * 1.25));
-        assertThat(golden).isGreaterThan(boosted);
+        assertThat(fullSwing).isGreaterThan(boosted);
+        assertThat(fullSwing).isGreaterThan((long) (neutral * 1.75));
     }
 
     @Test

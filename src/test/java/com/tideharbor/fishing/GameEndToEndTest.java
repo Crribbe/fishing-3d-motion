@@ -10,9 +10,9 @@ import java.net.http.WebSocket;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
@@ -33,9 +33,10 @@ import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
- * Starts the real Spring Boot server on a random port, registers two accounts over HTTP
- * and drives two real WebSocket clients through the complete multiplayer loop against
- * the real MySQL 8 test database (no mocks in the path).
+ * V0.2 single-player end-to-end test. A real Spring Boot server on a random port is
+ * driven through HTTP and a real WebSocket client against the real MySQL 8 test DB.
+ * A second and third account prove that other anglers' persisted progress is visible
+ * through GET /api/anglers, while no live room / chat / catch broadcasts are sent.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -44,9 +45,12 @@ class GameEndToEndTest {
 
     private static final Duration SHORT = Duration.ofSeconds(3);
     private static final Duration MEDIUM = Duration.ofSeconds(5);
-    private static final String ALICE = "Alice_42";
-    private static final String BOB = "Bob_42";
+    private static final String ALICE = "海风_42";
+    private static final String BOB = "灯塔_42";
+    private static final String CAROL = "珊瑚_42";
     private static final String PASSWORD = "OceanWaves!2026";
+    private static final Set<String> LIVE_MULTIPLAYER_TYPES =
+            Set.of("ROOM_STATE", "LOBBY", "CHAT", "CAUGHT", "FIGHT_START", "FIGHT_TICK", "STATE", "ESCAPED");
 
     @LocalServerPort
     private int port;
@@ -70,11 +74,18 @@ class GameEndToEndTest {
     }
 
     @Test
-    void twoPlayersCanRegisterChatFishBuyEquipAndPersistEverything() throws Exception {
-        // --- REST auth and its meaningful failure responses -----------------------
-        HttpResponse<String> health = get("/api/health");
+    void firstPersonSinglePlayerFlowPersistsProgressAndShowsOtherAnglers() throws Exception {
+        // --- REST auth and the asynchronous angler directory ----------------------
+        HttpResponse<String> health = get("/api/health", null);
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(mapper.readTree(health.body()).path("database").asText()).isEqualTo("up");
+
+        HttpResponse<String> missingToken = get("/api/anglers", null);
+        assertThat(missingToken.statusCode()).isEqualTo(401);
+        assertThat(mapper.readTree(missingToken.body()).path("error").asText()).isEqualTo("AUTH_REQUIRED");
+
+        HttpResponse<String> invalidToken = get("/api/anglers", "not-a-real-token");
+        assertThat(invalidToken.statusCode()).isEqualTo(401);
 
         HttpResponse<String> shortPassword = post("/api/auth/register",
                 "{\"username\":\"TooShort\",\"password\":\"tiny\"}");
@@ -83,7 +94,7 @@ class GameEndToEndTest {
 
         String aliceToken = register(ALICE);
         String bobToken = register(BOB);
-        assertThat(aliceToken).isNotEqualTo(bobToken).hasSizeGreaterThanOrEqualTo(40);
+        String carolToken = register(CAROL);
 
         HttpResponse<String> duplicate = post("/api/auth/register",
                 "{\"username\":\"" + ALICE + "\",\"password\":\"" + PASSWORD + "\"}");
@@ -95,7 +106,31 @@ class GameEndToEndTest {
         assertThat(wrongPassword.statusCode()).isEqualTo(401);
         assertThat(mapper.readTree(wrongPassword.body()).path("error").asText()).isEqualTo("INVALID_CREDENTIALS");
 
-        // --- Two browsers connect and authenticate over WebSocket ------------------
+        // Three persisted profiles are visible before anyone has caught a fish.
+        JsonNode directoryBefore = getJson("/api/anglers", aliceToken);
+        assertThat(directoryBefore.path("totalAnglers").asInt()).isEqualTo(3);
+        assertThat(directoryBefore.path("anglers")).hasSize(3);
+        List<String> namesBefore = new ArrayList<>();
+        directoryBefore.path("anglers").forEach(node -> namesBefore.add(node.path("username").asText()));
+        assertThat(namesBefore).containsExactlyInAnyOrder(ALICE, BOB, CAROL);
+        JsonNode carolSnapshot = null;
+        for (JsonNode angler : directoryBefore.path("anglers")) {
+            if (CAROL.equals(angler.path("username").asText())) {
+                carolSnapshot = angler;
+            }
+        }
+        assertThat(carolSnapshot).isNotNull();
+        assertThat(carolSnapshot.path("level").asInt()).isEqualTo(1);
+        assertThat(carolSnapshot.path("totalCatches").asInt()).isZero();
+        assertThat(carolSnapshot.path("discoveredFish").asInt()).isZero();
+        assertThat(carolSnapshot.path("unlockedSpots").asInt()).isEqualTo(1);
+        assertThat(carolSnapshot.path("playTimeSeconds").asLong()).isZero();
+
+        JsonNode limitedDirectory = getJson("/api/anglers?limit=1", bobToken);
+        assertThat(limitedDirectory.path("totalAnglers").asInt()).isEqualTo(3);
+        assertThat(limitedDirectory.path("anglers")).hasSize(1);
+
+        // --- Login, first-person catalog rules and absence of room state -----------
         WsClient alice = new WsClient(mapper);
         WsClient bob = new WsClient(mapper);
         try {
@@ -105,112 +140,96 @@ class GameEndToEndTest {
             JsonNode aliceAuth = alice.awaitType("AUTH_OK", SHORT);
             assertThat(aliceAuth.path("player").path("username").asText()).isEqualTo(ALICE);
             assertThat(aliceAuth.path("player").path("coins").asInt()).isEqualTo(500);
-            assertThat(aliceAuth.path("catalog").path("spots")).hasSize(3);
-            assertThat(aliceAuth.path("catalog").path("items")).hasSize(9);
-            assertThat(aliceAuth.path("catalog").path("rarities")).hasSize(5);
-            assertThat(aliceAuth.path("rooms")).hasSize(3);
-            assertThat(aliceAuth.path("onlineCount").asInt()).isEqualTo(1);
+            JsonNode catalog = aliceAuth.path("catalog");
+            assertThat(catalog.path("spots")).hasSize(3);
+            assertThat(catalog.path("items")).hasSize(9);
+            assertThat(catalog.path("castMinPowerPermille").asInt()).isEqualTo(120);
+            assertThat(catalog.path("castRareBonusMax").asDouble()).isEqualTo(0.80);
+            assertThat(catalog.path("castMinDistanceMeters").asDouble()).isEqualTo(5.0);
+            assertThat(catalog.path("castMaxDistanceMeters").asDouble()).isEqualTo(18.0);
+            assertThat(catalog.path("strikeWindowBaseMs").asLong()).isEqualTo(1700);
+            assertThat(aliceAuth.has("rooms")).isFalse();
+            assertThat(aliceAuth.has("onlineCount")).isFalse();
+            assertThat(aliceAuth.has("leaderboard")).isFalse();
 
             bob.connect("ws://127.0.0.1:" + port + "/ws");
             bob.awaitType("HELLO", SHORT);
             bob.send(Map.of("type", "AUTH", "token", bobToken));
             JsonNode bobAuth = bob.awaitType("AUTH_OK", SHORT);
             assertThat(bobAuth.path("player").path("username").asText()).isEqualTo(BOB);
-            assertThat(bobAuth.path("onlineCount").asInt()).isEqualTo(2);
-            alice.await("lobby showing two online players", message ->
-                    isType(message, "LOBBY") && message.path("onlineCount").asInt() == 2, SHORT);
+            assertThat(bobAuth.has("rooms")).isFalse();
 
-            // --- A locked spot is rejected by the server, not just hidden in the UI --
-            bob.send(Map.of("type", "JOIN_ROOM", "roomId", "coral_bay"));
-            JsonNode lockedError = bob.awaitType("ERROR", SHORT);
-            assertThat(lockedError.path("code").asText()).isEqualTo("SPOT_LOCKED");
-            assertThat(lockedError.path("message").asText()).contains("5");
-
-            // --- Enter the same room and observe each other -----------------------
+            // The old room/lobby protocol is gone: these commands are no longer accepted.
             alice.send(Map.of("type", "JOIN_ROOM", "roomId", "dawn_pier"));
-            alice.await("Alice alone in Dawn Pier", message ->
-                    isType(message, "ROOM_STATE") && message.path("players").size() == 1
-                            && ALICE.equals(message.path("players").get(0).path("username").asText()), SHORT);
-            bob.send(Map.of("type", "JOIN_ROOM", "roomId", "dawn_pier"));
-            JsonNode roomForBob = bob.await("Bob sees both players", message ->
-                    isType(message, "ROOM_STATE") && message.path("players").size() == 2, SHORT);
-            JsonNode roomForAlice = alice.await("Alice sees Bob enter", message ->
-                    isType(message, "ROOM_STATE") && message.path("players").size() == 2, SHORT);
-            assertThat(roomForBob.path("roomId").asText()).isEqualTo("dawn_pier");
-            assertThat(roomForBob.path("capacity").asInt()).isEqualTo(12);
-            assertThat(playerNames(roomForBob)).containsExactlyInAnyOrder(ALICE, BOB);
-            assertThat(playerNames(roomForAlice)).containsExactlyInAnyOrder(ALICE, BOB);
+            JsonNode legacyRoom = alice.awaitType("ERROR", SHORT);
+            assertThat(legacyRoom.path("code").asText()).isEqualTo("UNKNOWN_MESSAGE");
+            bob.send(Map.of("type", "CHAT", "text", "还有人联机吗？"));
+            JsonNode legacyChat = bob.awaitType("ERROR", SHORT);
+            assertThat(legacyChat.path("code").asText()).isEqualTo("UNKNOWN_MESSAGE");
 
-            // --- Chat is delivered live to the other player and filtered ----------
-            String greeting = "大家好，一起把鱼潮拉满！";
-            alice.send(Map.of("type", "CHAT", "text", greeting));
-            JsonNode receivedChat = bob.await("Bob receives Alice's chat", message ->
-                    isType(message, "CHAT") && greeting.equals(message.path("text").asText()), SHORT);
-            assertThat(receivedChat.path("username").asText()).isEqualTo(ALICE);
-            assertThat(receivedChat.path("userId").asLong()).isPositive();
+            // --- Cast validation: spot, lock, too-soft swing and invalid values -----
+            alice.send(Map.of("type", "CAST", "spotId", "unknown_spot", "powerPermille", 500));
+            assertThat(alice.awaitType("ERROR", SHORT).path("code").asText()).isEqualTo("SPOT_NOT_FOUND");
+            alice.send(Map.of("type", "CAST", "spotId", "coral_bay", "powerPermille", 500));
+            JsonNode locked = alice.awaitType("ERROR", SHORT);
+            assertThat(locked.path("code").asText()).isEqualTo("SPOT_LOCKED");
+            assertThat(locked.path("message").asText()).contains("5");
+            alice.send(Map.of("type", "CAST", "spotId", "dawn_pier", "powerPermille", 50));
+            JsonNode tooSoft = alice.awaitType("ERROR", SHORT);
+            assertThat(tooSoft.path("code").asText()).isEqualTo("CAST_TOO_SOFT");
+            alice.send(Map.of("type", "CAST", "spotId", "dawn_pier", "powerPermille", 1500));
+            assertThat(alice.awaitType("ERROR", SHORT).path("code").asText()).isEqualTo("INVALID_CAST_POWER");
+            alice.send(Map.of("type", "CAST", "spotId", "dawn_pier", "powerPermille", -1));
+            assertThat(alice.awaitType("ERROR", SHORT).path("code").asText()).isEqualTo("INVALID_CAST_POWER");
 
-            alice.send(Map.of("type", "CHAT", "text", "fuck 这竿有大家伙！"));
-            JsonNode filtered = bob.await("filtered chat message", message ->
-                    isType(message, "CHAT") && message.path("text").asText().contains("这竿有大家伙"), SHORT);
-            assertThat(filtered.path("text").asText()).contains("***").doesNotContainIgnoringCase("fuck");
-
-            // --- Casting is visible to the room; bite and strike are server-timed --
-            alice.send(Map.of("type", "CAST"));
-            JsonNode castState = alice.await("Alice is casting", message ->
+            // --- A full-amplitude swing adds the maximum +0.80 rarity bias -----------
+            alice.send(Map.of("type", "CAST", "spotId", "dawn_pier", "powerPermille", 1000));
+            JsonNode castState = alice.await("CASTING state", message ->
                     isType(message, "STATE") && "CASTING".equals(message.path("phase").asText()), SHORT);
+            assertThat(castState.path("powerPermille").asInt()).isEqualTo(1000);
+            assertThat(castState.path("castDistanceMeters").asDouble()).isEqualTo(18.0);
+            assertThat(castState.path("castRarityBonus").asDouble()).isEqualTo(0.80);
             assertThat(castState.path("castEndsAtMs").asLong()).isPositive();
-            bob.await("Bob sees Alice casting", message ->
-                    isType(message, "ROOM_STATE") && phaseOf(message, ALICE).equals("casting"), SHORT);
-
-            JsonNode bite = alice.await("Alice's bobber is bitten", message ->
+            JsonNode bite = alice.await("BITE state", message ->
                     isType(message, "STATE") && "BITE".equals(message.path("phase").asText()), MEDIUM);
             assertThat(bite.path("biteDeadlineAtMs").asLong()).isGreaterThan(System.currentTimeMillis());
 
             alice.send(Map.of("type", "STRIKE"));
             JsonNode fightStart = alice.awaitType("FIGHT_START", SHORT);
             JsonNode fish = fightStart.path("fish");
-            assertThat(fish.path("name").asText()).isNotBlank();
             assertThat(fish.path("fishId").asText()).isNotBlank();
+            assertThat(fish.path("name").asText()).isNotBlank();
             assertThat(fish.path("weightGrams").asInt()).isPositive();
             assertThat(fish.path("valueCoins").asInt()).isPositive();
             assertThat(fightStart.path("progress").asDouble()).isZero();
-            bob.await("Bob sees Alice fighting", message ->
-                    isType(message, "ROOM_STATE") && phaseOf(message, ALICE).equals("fighting"), SHORT);
+            assertThat(fightStart.path("powerPermille").asInt()).isEqualTo(1000);
+            assertThat(fightStart.path("castDistanceMeters").asDouble()).isEqualTo(18.0);
+            assertThat(fightStart.path("castRarityBonus").asDouble()).isEqualTo(0.80);
 
             alice.send(Map.of("type", "REEL_START"));
             alice.await("fight progress updates", message ->
                     isType(message, "FIGHT_TICK") && message.path("progress").asDouble() > 0.0, SHORT);
             JsonNode caught = alice.awaitType("CAUGHT", MEDIUM);
             assertThat(caught.path("personalBest").asBoolean()).isTrue();
-            assertThat(caught.path("tideTriggered").asBoolean()).isTrue();
             assertThat(caught.path("fish").path("fishId").asText()).isEqualTo(fish.path("fishId").asText());
             int valueCoins = caught.path("fish").path("valueCoins").asInt();
-            assertThat(valueCoins).isEqualTo(fish.path("valueCoins").asInt());
+            assertThat(caught.path("valueCoins").asInt()).isEqualTo(valueCoins);
             assertThat(caught.path("coins").asInt()).isEqualTo(500 + valueCoins);
             assertThat(caught.path("player").path("totalCatches").asInt()).isEqualTo(1);
             assertThat(caught.path("player").path("biggestWeightG").asInt())
                     .isEqualTo(fish.path("weightGrams").asInt());
+            assertThat(caught.path("spotId").asText()).isEqualTo("dawn_pier");
+            assertThat(caught.path("castPowerPermille").asInt()).isEqualTo(1000);
+            assertThat(caught.path("castDistanceMeters").asDouble()).isEqualTo(18.0);
+            assertThat(caught.path("castRarityBonus").asDouble()).isEqualTo(0.80);
             assertThat(caught.path("readyAtMs").asLong()).isPositive();
+            assertThat(caught.has("tideTriggered")).isFalse();
 
-            JsonNode bobSeesCatch = bob.await("Bob sees the catch in the shared feed and tide", message ->
-                    isType(message, "ROOM_STATE") && message.path("feed").size() == 1
-                            && message.path("feed").get(0).path("username").asText().equals(ALICE), SHORT);
-            JsonNode feedEntry = bobSeesCatch.path("feed").get(0);
-            assertThat(feedEntry.path("fishId").asText()).isEqualTo(fish.path("fishId").asText());
-            assertThat(feedEntry.path("weightGrams").asInt()).isEqualTo(fish.path("weightGrams").asInt());
-            assertThat(feedEntry.path("valueCoins").asInt()).isEqualTo(valueCoins);
-            assertThat(bobSeesCatch.path("tide").path("active").asBoolean()).isTrue();
-            assertThat(bobSeesCatch.path("tide").path("energy").asInt()).isZero();
-            assertThat(bobSeesCatch.path("tide").path("endsAtMs").asLong()).isGreaterThan(System.currentTimeMillis());
-            assertThat(bobSeesCatch.path("messages")).hasSize(2);
-            assertThat(phaseOf(bobSeesCatch, ALICE)).isEqualTo("idle");
+            // Bob must not receive Alice's catch, a room broadcast, a chat or a lobby update.
+            List<JsonNode> bobInbox = bob.drain(Duration.ofMillis(220));
+            assertThat(bobInbox).noneMatch(message -> LIVE_MULTIPLAYER_TYPES.contains(message.path("type").asText()));
 
-            alice.await("leaderboard includes Alice's catch", message ->
-                    isType(message, "LOBBY") && message.path("leaderboard").path("catches").size() == 1
-                            && message.path("leaderboard").path("catches").get(0).path("username").asText().equals(ALICE),
-                    SHORT);
-
-            // --- Persisted catch and player totals ---------------------------------
+            // --- Persisted catch and public progress of "other players" --------------
             Map<String, Object> aliceRow = jdbc.queryForMap(
                     "SELECT id, coins, total_catches, biggest_weight_g FROM users WHERE username = ?", ALICE);
             assertThat(((Number) aliceRow.get("coins")).intValue()).isEqualTo(500 + valueCoins);
@@ -224,9 +243,21 @@ class GameEndToEndTest {
             assertThat(catchRow.get("fish_id")).isEqualTo(fish.path("fishId").asText());
             assertThat(catchRow.get("rarity")).isEqualTo(fish.path("rarity").asText());
             assertThat(((Number) catchRow.get("weight_g")).intValue()).isEqualTo(fish.path("weightGrams").asInt());
-            assertThat(((Number) catchRow.get("value_coins")).intValue()).isEqualTo(valueCoins);
 
-            // --- Shop purchase and equip through the same live connection ----------
+            JsonNode directoryAfterCatch = getJson("/api/anglers", carolToken);
+            assertThat(directoryAfterCatch.path("totalAnglers").asInt()).isEqualTo(3);
+            JsonNode topAngler = directoryAfterCatch.path("anglers").get(0);
+            assertThat(topAngler.path("username").asText()).isEqualTo(ALICE);
+            assertThat(topAngler.path("userId").asLong()).isEqualTo(((Number) aliceRow.get("id")).longValue());
+            assertThat(topAngler.path("totalCatches").asInt()).isEqualTo(1);
+            assertThat(topAngler.path("biggestWeightG").asInt()).isEqualTo(fish.path("weightGrams").asInt());
+            assertThat(topAngler.path("discoveredFish").asInt()).isEqualTo(1);
+            assertThat(topAngler.path("unlockedSpots").asInt()).isEqualTo(1);
+            assertThat(topAngler.path("level").asInt()).isEqualTo(1);
+            assertThat(topAngler.path("rodId").asText()).isEqualTo("rod_bamboo");
+            assertThat(directoryAfterCatch.path("anglers")).hasSize(3);
+
+            // --- Buy and equip through the live session (still single-player) --------
             int coinsBeforeBuy = caught.path("coins").asInt();
             alice.send(Map.of("type", "BUY", "itemId", "rod_carbon"));
             JsonNode bought = alice.await("purchase confirmation", message ->
@@ -241,29 +272,36 @@ class GameEndToEndTest {
                             && "rod_carbon".equals(message.path("player").path("equipment").path("rodId").asText()), SHORT);
             assertThat(equipped.path("player").path("loadout").path("power").asDouble()).isEqualTo(1.22);
             assertThat(equipped.path("notice").asText()).contains("已装备");
-            assertThat(jdbc.queryForObject(
-                    "SELECT rod_item_id FROM user_equipment WHERE user_id = ?", String.class,
-                    ((Number) aliceRow.get("id")).longValue())).isEqualTo("rod_carbon");
-            assertThat(jdbc.queryForObject(
-                    "SELECT coins FROM users WHERE username = ?", Integer.class, ALICE)).isEqualTo(coinsBeforeBuy - 180);
 
-            // --- Play time checkpoints arrive, then disconnect finalizes the session
+            JsonNode directoryAfterEquip = getJson("/api/anglers", bobToken);
+            JsonNode equippedInDirectory = directoryAfterEquip.path("anglers").get(0);
+            assertThat(equippedInDirectory.path("username").asText()).isEqualTo(ALICE);
+            assertThat(equippedInDirectory.path("rodId").asText()).isEqualTo("rod_carbon");
+            assertThat(equippedInDirectory.path("lineId").asText()).isEqualTo("line_hemp");
+            assertThat(equippedInDirectory.path("baitId").asText()).isEqualTo("bait_dough");
+
+            // --- Play time is checkpointed, finalized on disconnect and persisted -----
             JsonNode timeUpdate = alice.await("live play-time checkpoint", message ->
                     isType(message, "PLAY_TIME") && message.path("playTimeSeconds").asLong() >= 1, MEDIUM);
             long reportedPlayTime = timeUpdate.path("playTimeSeconds").asLong();
             assertThat(reportedPlayTime).isGreaterThanOrEqualTo(1);
 
             bob.close();
-            alice.await("Alice sees Bob leave the room", message ->
-                    isType(message, "ROOM_STATE") && message.path("players").size() == 1
-                            && ALICE.equals(message.path("players").get(0).path("username").asText()), SHORT);
-            alice.await("online count drops after Bob leaves", message ->
-                    isType(message, "LOBBY") && message.path("onlineCount").asInt() == 1, SHORT);
             awaitCondition("Bob's play session finalized", Duration.ofSeconds(3), () ->
                     jdbc.queryForObject("""
                             SELECT COUNT(*) FROM play_sessions ps JOIN users u ON u.id = ps.user_id
                             WHERE u.username = ? AND ps.ended_at_ms IS NOT NULL
                             """, Integer.class, BOB) == 1);
+            // Bob leaving produces no live presence/lobby frame in Alice's inbox.
+            List<JsonNode> aliceAfterBobLeft = alice.drain(Duration.ofMillis(220));
+            assertThat(aliceAfterBobLeft).noneMatch(message -> LIVE_MULTIPLAYER_TYPES.contains(message.path("type").asText()));
+
+            // Bob is offline now, but his persisted profile is still in the directory.
+            JsonNode directoryAfterBobLeft = getJson("/api/anglers", aliceToken);
+            assertThat(directoryAfterBobLeft.path("totalAnglers").asInt()).isEqualTo(3);
+            List<String> namesAfterBobLeft = new ArrayList<>();
+            directoryAfterBobLeft.path("anglers").forEach(node -> namesAfterBobLeft.add(node.path("username").asText()));
+            assertThat(namesAfterBobLeft).containsExactlyInAnyOrder(ALICE, BOB, CAROL);
 
             alice.close();
             awaitCondition("Alice's play session finalized", Duration.ofSeconds(3), () ->
@@ -289,7 +327,7 @@ class GameEndToEndTest {
             assertThat(((Number) bobSession.get("ended_at_ms")).longValue()).isPositive();
             assertThat(((Number) bobSession.get("duration_seconds")).intValue()).isGreaterThanOrEqualTo(0);
 
-            // --- Logging in again returns the persisted wallet, gear, record and time
+            // --- Logging in again returns persisted wallet, gear, record and time -----
             HttpResponse<String> login = post("/api/auth/login",
                     "{\"username\":\"" + ALICE + "\",\"password\":\"" + PASSWORD + "\"}");
             assertThat(login.statusCode()).isEqualTo(200);
@@ -301,6 +339,12 @@ class GameEndToEndTest {
             assertThat(loggedInPlayer.path("equipment").path("rodId").asText()).isEqualTo("rod_carbon");
             assertThat(loggedInPlayer.path("loadout").path("power").asDouble()).isEqualTo(1.22);
             assertThat(loggedInPlayer.path("inventory")).anyMatch(node -> "rod_carbon".equals(node.asText()));
+
+            JsonNode directoryAfterRelogin = getJson("/api/anglers", mapper.readTree(login.body()).path("token").asText());
+            JsonNode aliceAfterRelogin = directoryAfterRelogin.path("anglers").get(0);
+            assertThat(aliceAfterRelogin.path("username").asText()).isEqualTo(ALICE);
+            assertThat(aliceAfterRelogin.path("playTimeSeconds").asLong()).isEqualTo(finalPlayTime);
+            assertThat(aliceAfterRelogin.path("rodId").asText()).isEqualTo("rod_carbon");
         } finally {
             alice.closeQuietly();
             bob.closeQuietly();
@@ -316,6 +360,12 @@ class GameEndToEndTest {
         return mapper.readTree(response.body()).path("token").asText();
     }
 
+    private JsonNode getJson(String path, String bearerToken) throws Exception {
+        HttpResponse<String> response = get(path, bearerToken);
+        assertThat(response.statusCode()).as("GET %s -> %s", path, response.body()).isEqualTo(200);
+        return mapper.readTree(response.body());
+    }
+
     private HttpResponse<String> post(String path, String json) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(5))
@@ -325,33 +375,18 @@ class GameEndToEndTest {
         return http.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> get(String path) throws Exception {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+    private HttpResponse<String> get(String path, String bearerToken) throws Exception {
+        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(5))
-                .GET()
-                .build();
-        return http.send(request, HttpResponse.BodyHandlers.ofString());
+                .GET();
+        if (bearerToken != null) {
+            builder.header("Authorization", "Bearer " + bearerToken);
+        }
+        return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static boolean isType(JsonNode message, String type) {
         return type.equals(message.path("type").asText());
-    }
-
-    private static List<String> playerNames(JsonNode room) {
-        List<String> names = new ArrayList<>();
-        for (JsonNode player : room.path("players")) {
-            names.add(player.path("username").asText());
-        }
-        return names;
-    }
-
-    private static String phaseOf(JsonNode room, String username) {
-        for (JsonNode player : room.path("players")) {
-            if (username.equals(player.path("username").asText())) {
-                return player.path("phase").asText();
-            }
-        }
-        return "";
     }
 
     private static boolean inventoryContains(JsonNode message, String itemId) {
@@ -409,6 +444,18 @@ class GameEndToEndTest {
             return await("type=" + type, message -> isType(message, type), timeout);
         }
 
+        List<JsonNode> drain(Duration window) throws InterruptedException {
+            List<JsonNode> drained = new ArrayList<>();
+            long deadline = System.nanoTime() + window.toNanos();
+            while (System.nanoTime() < deadline) {
+                JsonNode message = inbox.poll(20, TimeUnit.MILLISECONDS);
+                if (message != null) {
+                    drained.add(message);
+                }
+            }
+            return drained;
+        }
+
         JsonNode await(String description, Predicate<JsonNode> predicate, Duration timeout) {
             long deadline = System.nanoTime() + timeout.toNanos();
             while (System.nanoTime() < deadline) {
@@ -439,7 +486,7 @@ class GameEndToEndTest {
 
         private void remember(JsonNode message) {
             recentlySeen.add(message.path("type").asText());
-            while (recentlySeen.size() > 12) {
+            while (recentlySeen.size() > 16) {
                 recentlySeen.remove(0);
             }
         }
@@ -450,7 +497,7 @@ class GameEndToEndTest {
                 try {
                     socket.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(2, TimeUnit.SECONDS);
                 } catch (Exception ignored) {
-                    // The assertion below waits for the server-side close callback.
+                    // The assertion after close waits for the server-side close callback.
                 }
             }
             closed.await(3, TimeUnit.SECONDS);
