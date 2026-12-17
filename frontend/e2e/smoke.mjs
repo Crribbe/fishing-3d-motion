@@ -5,15 +5,19 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Real-browser smoke test for Tide Harbor.
+ * V0.2 real-browser acceptance for Tide Harbor (first-person, single-player + async directory).
  *
- * It launches a local Chromium-based browser (Edge/Chrome), registers two accounts,
- * plays a catch with the mouse in one window, verifies the live feed, tide and chat in
- * the other, buys and equips an item, triggers a broken line with the keyboard, then
- * logs out and back in to check persisted profile data.
+ * It launches a local Chromium-based browser (Edge/Chrome) with real pointer lock:
+ *  - Bob plays and catches one fish, then logs out (so Bob is an offline "other angler").
+ *  - Alice sees Bob's username, game time and progress in the lobby / angler directory.
+ *  - Alice enters the first-person view, moves the mouse to look around, verifies view angles.
+ *  - Alice swings with a small mouse amplitude (rejected), then catches with a medium swing
+ *    and compares it with a full-amplitude swing: larger swing => farther cast + higher rare bonus.
+ *  - Alice buys/equips bait through the workshop and checks coins survive logout/login.
+ *  - The script also confirms the old multiplayer room/tide/chat UI is gone and takes docs screenshots.
  *
- * Start the server first (`java -jar target/tide-harbor-0.1.0.jar`), then run:
- *   pnpm smoke            (from frontend/)
+ * Start the server first (`java -jar target/tide-harbor-0.1.0.jar`), then from frontend/:
+ *   pnpm smoke
  * Optional env: GAME_URL, EDGE_PATH, SCREENSHOT_DIR, HEADED=1
  */
 
@@ -50,6 +54,18 @@ function assert(condition, message) {
   console.log(`  ✓ ${message}`);
 }
 
+function normalize(text) {
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function toInteger(text) {
+  return Number.parseInt(text.replace(/[^0-9]/g, ''), 10);
+}
+
+function clockSeconds(text) {
+  return text.split(':').map(Number).reduce((total, part) => total * 60 + part, 0);
+}
+
 function track(page, label) {
   page.on('pageerror', (error) => {
     browserErrors.push(`[${label}] pageerror: ${error.message}`);
@@ -70,7 +86,8 @@ async function waitForPageReady(page) {
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#auth-screen');
   await page.waitForFunction(() => Boolean(document.querySelector('canvas.scene-canvas')) || document.body.classList.contains('no-webgl'));
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => Boolean(window.__tideHarbor));
+  await page.waitForTimeout(450);
 }
 
 async function registerAccount(page, username) {
@@ -83,64 +100,154 @@ async function registerAccount(page, username) {
     const lobby = document.querySelector('#lobby-view');
     return lobby && !lobby.classList.contains('is-hidden') && document.querySelectorAll('.spot-card').length === 3;
   });
-  await page.waitForFunction(() => document.querySelectorAll('.pulse-number').length === 1);
-  await page.waitForTimeout(450);
-}
-
-async function enterFirstRoom(page) {
-  await page.locator('#spot-cards [data-action="enter-room"]').first().click();
-  await page.waitForSelector('#room-view:not(.is-hidden)', { timeout: 8000 });
-  await page.waitForFunction(() => document.querySelector('#room-title')?.textContent?.includes('晨雾码头'));
+  await page.waitForFunction(() => window.__tideHarbor.getFishingState().anglersLoaded === true, null, { timeout: 6000 });
   await page.waitForTimeout(350);
 }
 
-async function closeCatchModal(page) {
-  const button = page.locator('.catch-modal .modal-actions [data-action="close-modal"]');
-  await button.click();
-  await page.waitForFunction(() => !document.querySelector('.catch-modal'));
+async function loginAccount(page, username) {
+  await page.locator('#auth-username').fill(username);
+  await page.locator('#auth-password').fill(password);
+  await page.locator('#auth-submit').click();
+  await page.waitForSelector('#game-shell:not(.is-hidden)', { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelectorAll('.spot-card').length === 3);
+  await page.waitForFunction(() => window.__tideHarbor.getFishingState().anglersLoaded === true, null, { timeout: 6000 });
+  await page.waitForTimeout(300);
 }
 
-async function attemptCatch(page, screenshotName = null) {
-  await page.waitForFunction(() => {
-    const button = document.querySelector('#action-button');
-    return button && button.dataset.state === 'cast' && !button.disabled && !document.querySelector('.catch-modal');
-  }, null, { timeout: 12_000 });
-  await page.locator('#action-button').click({ force: true });
-  await page.waitForFunction(() => {
-    const button = document.querySelector('#action-button');
-    return button?.dataset.state === 'bite' && !button.disabled;
-  }, null, { timeout: 8000 });
-  // The bite button pulses with a CSS transform. `force` dispatches the click at the
-  // intended moment rather than waiting for Playwright's two-frame stability check.
-  await page.locator('#action-button').click({ force: true });
-  await page.waitForFunction(() => document.querySelector('#action-button')?.dataset.state === 'reel', null, { timeout: 5000 });
-  await page.waitForSelector('#fight-panel:not(.is-hidden)');
+async function debugState(page) {
+  return page.evaluate(() => window.__tideHarbor.getFishingState());
+}
 
-  const box = await page.locator('#action-button').boundingBox();
+async function waitPhase(page, phase, timeout = 8000) {
+  await page.waitForFunction((expected) => window.__tideHarbor?.getFishingState().phase === expected, phase, { timeout });
+}
+
+async function waitIdleReady(page, timeout = 12_000) {
+  await page.waitForFunction(() => {
+    const value = window.__tideHarbor?.getFishingState();
+    return value && value.spotId && value.phase === 'IDLE' && value.ready && value.pointerLocked;
+  }, null, { timeout });
+}
+
+async function enterFirstSpot(page) {
+  await page.locator('#spot-cards [data-action="enter-spot"]').first().click();
+  await page.waitForSelector('#spot-view:not(.is-hidden)', { timeout: 6000 });
+  await page.waitForFunction(() => !document.querySelector('#spot-view').classList.contains('is-hidden'));
+  await page.waitForFunction(() => window.__tideHarbor.getFishingState().spotId === 'dawn_pier');
+  await page.waitForSelector('#pointer-capture:not(.is-hidden)', { timeout: 5000 });
+  await page.waitForTimeout(300);
+}
+
+async function lockPointer(page, viaOverlay = false) {
+  const button = page.locator('#btn-lock-pointer');
+  await button.waitFor({ state: 'visible', timeout: 5000 });
+  const box = await button.boundingBox();
   if (!box) {
-    throw new Error('Action button is not visible while fighting');
+    throw new Error('Pointer-lock button has no bounding box');
   }
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  let anchor = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (viaOverlay) {
+    // Exercise the whole pointer-capture surface, not only its primary button.
+    const overlay = page.locator('#pointer-capture');
+    const overlayBox = await overlay.boundingBox();
+    const offset = { x: 36, y: Math.round((overlayBox?.height ?? 800) * 0.55) };
+    anchor = { x: (overlayBox?.x ?? 0) + offset.x, y: (overlayBox?.y ?? 0) + offset.y };
+    await overlay.click({ position: offset });
+  } else {
+    await button.click();
+  }
+  await page.waitForFunction(() => Boolean(document.pointerLockElement), null, { timeout: 5000 });
+  await page.waitForFunction(() => window.__tideHarbor.getFishingState().pointerLocked === true, null, { timeout: 3000 });
+  await page.waitForFunction(() => document.querySelector('#pointer-capture').classList.contains('is-hidden'), null, { timeout: 3000 });
+  await page.waitForTimeout(140);
+  return anchor;
+}
+
+async function lookAroundAndBack(page, anchor) {
+  const before = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  await page.mouse.move(anchor.x + 150, anchor.y - 70, { steps: 6 });
+  await page.waitForTimeout(140);
+  const after = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  assert(Math.abs(after.yaw - before.yaw) > 0.12, `moving the mouse turns the first-person view (yaw ${before.yaw.toFixed(2)} → ${after.yaw.toFixed(2)})`);
+  assert(after.yaw < before.yaw, 'moving the mouse to the right turns the view to the right');
+  assert(after.pitch > before.pitch, 'moving the mouse upward raises the pitch');
+  assert(after.yaw >= -1.05001 && after.pitch <= 0.22001, 'first-person view angles stay inside their limits');
+  await screenshot(page, 'look-around.png');
+  await page.mouse.move(anchor.x, anchor.y, { steps: 7 });
+  await page.waitForTimeout(160);
+  const returned = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  assert(Math.abs(returned.yaw - before.yaw) < 0.04, 'moving the mouse back recentres yaw for the next cast');
+  assert(Math.abs(returned.pitch - before.pitch) < 0.04, 'moving the mouse back recentres pitch for the next cast');
+}
+
+async function tooSoftSwing(page, anchor) {
+  await waitIdleReady(page, 12_000);
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.mouse.down();
+  await page.mouse.move(anchor.x + 18, anchor.y - 6, { steps: 2 });
+  await page.waitForTimeout(90);
+  const charging = await debugState(page);
+  assert(Boolean(charging.gesture?.active), 'holding the left button starts a swing gesture');
+  assert(charging.gesture.power > 0 && charging.gesture.power < 0.12, 'a tiny movement gives a very small swing amplitude');
+  const tinyPower = toInteger(await page.locator('#gesture-power-value').innerText());
+  assert(tinyPower < 12, `gesture HUD shows a too-soft swing (${tinyPower}%)`);
+  await page.mouse.up();
+  await page.waitForFunction(() => [...document.querySelectorAll('.toast-warn')].some((node) => node.textContent?.includes('挥竿幅度太小')), null, { timeout: 3000 });
+  const after = await debugState(page);
+  assert(after.phase === 'IDLE' && after.lastCast === null && after.pendingAction === null, 'a too-soft swing is rejected without wasting a cast');
+  const sceneState = await page.evaluate(() => window.__tideHarbor.getSceneState());
+  assert(sceneState.bobberMode === 'idle' && sceneState.charging === false, 'a too-soft swing leaves the rod and bobber at rest');
+  await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 5000 });
+}
+
+async function playCatch(page, anchor, dx, dy, options = {}) {
+  await waitIdleReady(page, 12_000);
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.waitForTimeout(70);
+  await page.mouse.down();
+  await page.mouse.move(anchor.x + dx, anchor.y + dy, { steps: 10 });
+  await page.waitForTimeout(130);
+  const charging = await debugState(page);
+  assert(Boolean(charging.gesture?.active), 'left button held + mouse movement drives the swing gesture');
+  const displayedPower = normalize(await page.locator('#gesture-power-value').innerText());
+  assert(displayedPower.endsWith('%'), `gesture HUD updates while charging (${displayedPower})`);
+  if (options.screenshotCharge) {
+    await screenshot(page, options.screenshotCharge);
+  }
+  await page.mouse.up();
+  await waitPhase(page, 'CASTING', 6000);
+  const castState = await debugState(page);
+  assert(Boolean(castState.lastCast), 'releasing the left button sends the cast with its measured amplitude');
+  if (options.screenshotCast) {
+    await page.waitForTimeout(360);
+    await screenshot(page, options.screenshotCast);
+  }
+  await waitPhase(page, 'BITE', 8000);
+  await page.waitForTimeout(70);
+  await page.mouse.down();
+  await page.mouse.up();
+  await waitPhase(page, 'FIGHTING', 5000);
+  if (options.screenshotFight) {
+    await page.waitForTimeout(260);
+    await screenshot(page, options.screenshotFight);
+  }
+
   let holding = false;
   const started = Date.now();
   try {
     while (Date.now() - started < 42_000) {
-      const status = await page.evaluate(() => {
-        const button = document.querySelector('#action-button');
-        return {
-          state: button?.dataset.state ?? '',
-          tension: Number.parseFloat(document.querySelector('#tension-value')?.textContent ?? '100'),
-          progress: Number.parseFloat(document.querySelector('#progress-value')?.textContent ?? '0'),
-          catchModal: Boolean(document.querySelector('.catch-modal')),
-        };
-      });
-      if (status.catchModal || status.state !== 'reel') {
+      const status = await page.evaluate(() => ({
+        phase: window.__tideHarbor.getFishingState().phase,
+        tension: Number.parseFloat(document.querySelector('#tension-value')?.textContent ?? '100'),
+        catchModal: Boolean(document.querySelector('.catch-modal')),
+      }));
+      if (status.catchModal || status.phase !== 'FIGHTING') {
         break;
       }
-      if (!holding && status.tension <= 42) {
+      if (!holding && status.tension <= 44) {
         await page.mouse.down();
         holding = true;
-      } else if (holding && status.tension >= 74) {
+      } else if (holding && status.tension >= 78) {
         await page.mouse.up();
         holding = false;
       }
@@ -152,41 +259,43 @@ async function attemptCatch(page, screenshotName = null) {
     }
   }
 
-  const caught = await page.locator('.catch-modal').count() > 0;
-  if (!caught) {
+  if ((await page.locator('.catch-modal').count()) === 0) {
     return null;
   }
+  await page.waitForFunction(() => !document.pointerLockElement, null, { timeout: 3000 });
   await page.waitForTimeout(380);
   const fishName = (await page.locator('.catch-modal .catch-name').innerText()).trim();
-  const valueText = (await page.locator('.catch-modal .catch-stat-gold strong').innerText()).trim();
-  if (screenshotName) {
-    await screenshot(page, screenshotName);
+  const castInfo = normalize(await page.locator('.catch-modal .catch-cast').innerText());
+  const valueText = normalize(await page.locator('.catch-modal .catch-stat-gold strong').innerText());
+  if (options.screenshotCatch) {
+    await screenshot(page, options.screenshotCatch);
   }
-  return { fishName, valueText };
+  return { fishName, castInfo, valueText, lastCast: castState.lastCast };
 }
 
-async function catchUntilSuccess(page, screenshotName = null) {
+async function catchUntilSuccess(page, anchor, dx, dy, options = {}) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
-    const result = await attemptCatch(page, screenshotName);
+    const result = await playCatch(page, anchor, dx, dy, options);
     if (result) {
       return result;
     }
     console.log(`  · the fish escaped on attempt ${attempt}; waiting for cooldown and retrying`);
-    await page.waitForFunction(() => {
-      const button = document.querySelector('#action-button');
-      return button && button.dataset.state === 'cast' && !button.disabled;
-    }, null, { timeout: 12_000 });
+    await waitIdleReady(page, 12_000);
   }
   throw new Error('Could not complete a catch after three attempts');
 }
 
-function toInteger(text) {
-  return Number.parseInt(text.replace(/[^0-9]/g, ''), 10);
+async function closeCatchModal(page) {
+  await page.waitForFunction(() => !document.pointerLockElement, null, { timeout: 3000 });
+  const button = page.locator('.catch-modal .modal-actions [data-action="close-modal"]');
+  await button.click();
+  await page.waitForFunction(() => !document.querySelector('.catch-modal'));
+  await page.waitForSelector('#pointer-capture:not(.is-hidden)', { timeout: 5000 });
 }
 
 async function main() {
-  console.log(`Tide Harbor browser smoke → ${baseUrl}`);
-  console.log(`Accounts: ${aliceName} / ${bobName}`);
+  console.log(`Tide Harbor V0.2 first-person browser smoke → ${baseUrl}`);
+  console.log(`Accounts: ${aliceName} (Alice) / ${bobName} (Bob)`);
   console.log(`Screenshots: ${screenshotDir}`);
   const browser = await chromium.launch({
     executablePath,
@@ -195,7 +304,34 @@ async function main() {
   });
   let aliceContext;
   let bobContext;
+  let mobileContext;
   try {
+    // -----------------------------------------------------------------
+    // 1. Bob: one complete first-person fishing session, then logout
+    // -----------------------------------------------------------------
+    bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const bob = await bobContext.newPage();
+    track(bob, 'Bob');
+    await waitForPageReady(bob);
+    await registerAccount(bob, bobName);
+    await enterFirstSpot(bob);
+    const bobAnchor = await lockPointer(bob);
+    const bobBefore = await debugState(bob);
+    assert(bobBefore.pointerLocked === true, 'Bob locks the mouse for the first-person view');
+    assert((await bob.locator('#reticle').isVisible()), 'the crosshair appears in first-person mode');
+    await lookAroundAndBack(bob, bobAnchor);
+    const bobCatch = await catchUntilSuccess(bob, bobAnchor, 160, -65);
+    assert(Boolean(bobCatch?.fishName), `Bob lands a fish in first person (${bobCatch?.fishName}, ${bobCatch?.castInfo})`);
+    await closeCatchModal(bob);
+    await bob.locator('#btn-logout').click();
+    await bob.waitForSelector('#auth-screen:not(.is-hidden)', { timeout: 5000 });
+    await bob.waitForTimeout(600);
+    await bobContext.close();
+    bobContext = null;
+
+    // -----------------------------------------------------------------
+    // 2. Alice registers; sees offline Bob's time/progress in lobby
+    // -----------------------------------------------------------------
     aliceContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const alice = await aliceContext.newPage();
     track(alice, 'Alice');
@@ -211,192 +347,173 @@ async function main() {
     assert(Boolean(webgl) && !webgl.lost && webgl.width > 1000, `WebGL works (${webgl?.version}) at ${webgl?.width}×${webgl?.height}`);
     await screenshot(alice, 'auth.png');
     await registerAccount(alice, aliceName);
-    assert((await alice.locator('#stat-coins').innerText()).trim() === '60', 'new account starts with 60 coins');
-    assert((await alice.locator('#stat-catches').innerText()).trim() === '0', 'new account starts with zero catches');
+    assert((await alice.locator('#stat-coins').innerText()).trim() === '60', 'Alice starts with 60 coins');
+    assert((await alice.locator('#stat-catches').innerText()).trim() === '0', 'Alice starts with zero catches');
+    assert(await alice.locator('#room-sidebar').count() === 0 && await alice.locator('#tide-widget').count() === 0 && await alice.locator('#chat-input').count() === 0,
+      'no live room, shared tide meter or chat UI exists in V0.2');
+
+    await alice.waitForFunction((name) => document.querySelector('#lobby-aside')?.textContent?.includes(name), bobName, { timeout: 6000 });
+    let lobbyText = normalize(await alice.locator('#lobby-aside').innerText());
+    assert(lobbyText.includes(bobName), 'Alice sees offline Bob in the fellow-angler preview');
+    assert(/用时 (?!00:00:00)\d{2}:\d{2}:\d{2}/.test(lobbyText), 'Bob’s persisted game time is visible to Alice');
+    assert(lobbyText.includes('图鉴 1/17') && lobbyText.includes('1 条'), 'Bob’s fish collection and catch progress are visible to Alice');
+    await screenshot(alice, 'lobby.png');
+
     await alice.reload({ waitUntil: 'domcontentloaded' });
     await alice.waitForSelector('#game-shell:not(.is-hidden)', { timeout: 15_000 });
     await alice.waitForFunction(() => document.querySelectorAll('.spot-card').length === 3);
-    assert((await alice.locator('#stat-coins').innerText()).trim() === '60', 'a stored login token restores the game after a page reload');
+    await alice.waitForFunction(() => window.__tideHarbor.getFishingState().anglersLoaded === true, null, { timeout: 6000 });
+    assert((await alice.locator('#stat-coins').innerText()).trim() === '60', 'a stored login token restores Alice’s session after reload');
 
-    bobContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-    const bob = await bobContext.newPage();
-    track(bob, 'Bob');
-    await waitForPageReady(bob);
-    await registerAccount(bob, bobName);
-    await alice.waitForFunction(() => document.querySelector('.pulse-number')?.textContent?.trim() === '2', null, { timeout: 6000 });
-    assert((await alice.locator('.lobby-aside').innerText()).includes('2 位渔夫'), 'lobby live count reaches two players');
-    await screenshot(alice, 'lobby.png');
+    // -----------------------------------------------------------------
+    // 3. Alice enters first-person mode, aims, swings and catches
+    // -----------------------------------------------------------------
+    await enterFirstSpot(alice);
+    assert(await alice.locator('#pointer-capture').isVisible(), 'the first-person entry overlay explains the mouse controls');
+    assert(!(await alice.locator('#fishing-hud').isVisible()), 'the fishing HUD hides behind the entry overlay so the view stays clear');
+    assert((normalize(await alice.locator('.pointer-card').innerText())).includes('按住左键 + 移动'), 'the overlay teaches left-button hold + movement for casting');
+    await screenshot(alice, 'first-person-entry.png');
 
-    await enterFirstRoom(alice);
-    assert((await alice.locator('#room-title').innerText()).trim() === '晨雾码头', 'Alice enters Dawn Pier');
-    await bob.locator('#spot-cards [data-action="enter-room"]').first().click();
-    await bob.waitForSelector('#room-view:not(.is-hidden)', { timeout: 8000 });
-    await alice.waitForFunction(() => document.querySelectorAll('.room-player-row').length === 2, null, { timeout: 6000 });
-    await bob.waitForFunction(() => document.querySelectorAll('.room-player-row').length === 2, null, { timeout: 6000 });
-    assert((await alice.locator('.room-player-row').allInnerTexts()).join('|').includes(bobName), 'Alice sees Bob join the same room');
-    assert((await bob.locator('.tide-widget').innerText()).includes('共享潮汐能量'), 'room tide widget is shown');
+    let anchor = await lockPointer(alice);
+    const lockedState = await debugState(alice);
+    assert(lockedState.pointerLocked === true, 'clicking the scene locks the mouse pointer');
+    assert(await alice.locator('#reticle').isVisible(), 'the crosshair appears once pointer lock is active');
+    assert(await alice.locator('#pointer-capture').isHidden(), 'the entry overlay disappears while playing');
+    const initialView = await alice.evaluate(() => window.__tideHarbor.getViewAngles());
+    assert(Math.abs(initialView.yaw) < 0.001 && initialView.pitch < -0.1, 'first-person mode starts facing the water');
+    await screenshot(alice, 'first-person.png');
+    await lookAroundAndBack(alice, anchor);
+    await tooSoftSwing(alice, anchor);
 
-    // ---- Chat over the real WebSocket -----------------------------------------
-    await bob.locator('#sidebar-tab-chat').click();
-    await bob.locator('#chat-input').fill('海风正好，一起等鱼咬钩！');
-    await bob.locator('#chat-input').press('Enter');
-    await alice.waitForSelector('#chat-unread-dot:not(.is-hidden)', { timeout: 5000 });
-    await alice.locator('#sidebar-tab-chat').click();
-    await alice.waitForFunction(() => [...document.querySelectorAll('.chat-item')].some((node) => node.textContent?.includes('海风正好')), null, { timeout: 5000 });
-    assert((await alice.locator('.chat-thread').innerText()).includes(bobName), 'Alice receives Bob’s chat with the right author');
-    // The production server rate-limits chat to one message every 700 ms; keep the
-    // browser test honest by waiting out that window before sending the quick phrase.
-    await bob.waitForTimeout(850);
-    await bob.locator('[data-action="quick-chat"]').first().click();
-    await alice.waitForFunction(() => document.querySelectorAll('.chat-item').length >= 2, null, { timeout: 5000 });
-    assert((await alice.locator('.chat-thread').innerText()).includes('把鱼潮拉满'), 'quick phrase is delivered live');
-    await alice.locator('#sidebar-tab-activity').click();
-    await bob.locator('#sidebar-tab-activity').click();
-
-    // ---- Alice catches her first fish with the on-screen controls -------------
-    const firstCatch = await catchUntilSuccess(alice, 'catch.png');
-    assert(Boolean(firstCatch), `Alice catches a fish (${firstCatch?.fishName}, ${firstCatch?.valueText})`);
-    const firstCoinsText = (await alice.locator('.catch-modal .catch-stat-gold strong').innerText()).trim();
-    const firstValue = toInteger(firstCoinsText);
-    assert(firstValue > 0, 'catch dialog shows a positive coin reward');
-    assert((await alice.locator('#stat-catches').innerText()).trim() === '1', 'header cumulative catch count updates to 1');
+    const firstCatch = await catchUntilSuccess(alice, anchor, 140, -60, {
+      screenshotCharge: 'charging.png',
+      screenshotCast: 'casting.png',
+      screenshotFight: 'fight.png',
+      screenshotCatch: 'catch.png',
+    });
+    assert(Boolean(firstCatch?.fishName), `Alice catches her first fish in first person (${firstCatch?.fishName}, ${firstCatch?.castInfo})`);
+    assert(/^远投 \d+(\.\d+)? 米 · 远投稀有加成 \+\d+%$/.test(firstCatch.castInfo), 'the catch dialog reports cast distance and ranged rarity bonus');
+    assert((await alice.locator('#stat-catches').innerText()).trim() === '1', 'header catch total updates to 1');
+    assert(firstCatch.lastCast.powerPermille >= 420 && firstCatch.lastCast.powerPermille <= 620, `a medium mouse swing yields a medium power (${firstCatch.lastCast.powerPermille}‰)`);
     await closeCatchModal(alice);
 
-    await bob.waitForFunction((name) => [...document.querySelectorAll('.feed-item')].some((node) => node.textContent?.includes(name)), firstCatch.fishName, { timeout: 6000 });
-    const firstFeed = (await bob.locator('.feed-item').first().innerText()).trim();
-    assert(firstFeed.includes(aliceName) && !firstFeed.includes(bobName), 'room feed attributes the catch to the right player');
-    assert((await bob.locator('.feed-item').first().innerText()).includes(aliceName), 'Bob receives Alice’s catch in the live feed');
-    const firstTide = (await alice.locator('#tide-widget').innerText()).trim();
-    assert((await alice.locator('#tide-widget.is-active').count()) > 0 || /[1-9]\d*\s*\/\s*\d+/.test(firstTide), 'Alice’s catch adds energy to the shared tide meter');
-
-    // ---- Keep fishing until an upgrade is affordable and the room tide fills ---
     let coins = toInteger(await alice.locator('#stat-coins').innerText());
     let catches = 1;
-    let moreAttempts = 0;
-    while ((coins < 90 || (await alice.locator('#tide-widget.is-active').count()) === 0) && moreAttempts < 9) {
-      moreAttempts += 1;
-      const result = await catchUntilSuccess(alice);
-      assert(Boolean(result), `extra catch #${moreAttempts} succeeds (${result?.fishName})`);
-      await closeCatchModal(alice);
+    let fullCast = firstCatch;
+    let attempts = 0;
+    while ((coins < 90 || catches < 2) && attempts < 6) {
+      attempts += 1;
+      anchor = await lockPointer(alice, true);
+      const big = await catchUntilSuccess(alice, anchor, 315, -105, { screenshotFight: catches === 1 ? 'full-swing-fight.png' : undefined });
+      assert(Boolean(big?.fishName), `extra full-amplitude catch #${attempts} succeeds (${big?.fishName}, power ${big?.lastCast.powerPermille}‰)`);
+      fullCast = big;
       catches += 1;
       coins = toInteger(await alice.locator('#stat-coins').innerText());
-      const tideText = (await alice.locator('#tide-widget').innerText()).replace(/\s+/g, ' ').trim();
-      console.log(`  · after ${catches} catches: ${coins} coins · tide: ${tideText}`);
+      console.log(`  · after ${catches} catches: ${coins} coins · power ${big.lastCast.powerPermille}‰ · ${big.lastCast.distanceMeters.toFixed(2)} m · rare bonus +${Math.round(big.lastCast.rarityBonus * 100)}%`);
+      await closeCatchModal(alice);
     }
+    assert(catches >= 2, 'Alice lands more than one fish to compare gesture amplitudes');
+    assert(fullCast.lastCast.powerPermille > firstCatch.lastCast.powerPermille + 250, 'a larger mouse swing produces a clearly larger power value');
+    assert(fullCast.lastCast.distanceMeters > firstCatch.lastCast.distanceMeters + 3, 'a larger swing casts the float farther (distance grows with amplitude)');
+    assert(fullCast.lastCast.rarityBonus > firstCatch.lastCast.rarityBonus + 0.15, 'a larger swing grants a higher rare-fish probability bonus');
+    assert(fullCast.lastCast.powerPermille >= 950 && fullCast.lastCast.powerPermille <= 1000, 'a full mouse sweep reaches the maximum cast power');
     assert(coins >= 90, 'Alice has enough coins to buy the 90-coin shrimp bait');
-    assert((await alice.locator('#tide-widget.is-active').count()) > 0, 'Alice sees the shared golden tide activate once the room tide fills');
     assert((await alice.locator('#stat-catches').innerText()).trim() === String(catches), 'header catch count matches every successful landing');
-    await alice.waitForSelector('#tide-widget.is-active', { timeout: 6000 });
-    await bob.waitForFunction((expected) => document.querySelectorAll('.feed-item').length >= expected, catches, { timeout: 6000 });
-    await bob.waitForSelector('#tide-widget.is-active', { timeout: 6000 });
-    assert((await bob.locator('#tide-widget').innerText()).includes('黄金鱼潮'), 'the golden tide is broadcast live to the other player in the room');
-    await alice.waitForTimeout(400);
-    await screenshot(alice, 'room.png');
+    const timeBeforeShop = clockSeconds((await alice.locator('#stat-time').innerText()).trim());
 
-    // ---- Buy and equip through the tackle workshop ----------------------------
+    // -----------------------------------------------------------------
+    // 4. Workshop purchase/equip, then asynchronous angler directory
+    // -----------------------------------------------------------------
     await alice.locator('#btn-shop').click();
     await alice.waitForSelector('.shop-modal');
-    await screenshot(alice, 'shop-rods.png');
     await alice.locator('.slot-tab[data-slot="BAIT"]').click();
     await alice.waitForSelector('[data-action="buy"][data-item-id="bait_shrimp"]', { timeout: 4000 });
     const coinsBeforeBuy = toInteger(await alice.locator('.shop-wallet').innerText());
     await alice.locator('[data-action="buy"][data-item-id="bait_shrimp"]').click();
     await alice.waitForSelector('[data-action="equip"][data-item-id="bait_shrimp"]', { timeout: 6000 });
     assert(toInteger(await alice.locator('.shop-wallet').innerText()) === coinsBeforeBuy - 90, 'buying the shrimp bait deducts exactly 90 coins');
-    assert((await alice.locator('.shop-modal').innerText()).includes('已购入「鲜虾秘饵」') || (await alice.locator('.toast-root').innerText()).includes('鲜虾秘饵'), 'purchase confirmation is shown');
     await alice.locator('[data-action="equip"][data-item-id="bait_shrimp"]').click();
     await alice.waitForFunction(() => {
       const card = document.querySelector('.item-card.is-equipped');
       return card && card.textContent?.includes('鲜虾秘饵');
     }, null, { timeout: 6000 });
-    assert((await alice.locator('.shop-summary').innerText()).includes('鲜虾秘饵'), 'equipped bait appears in the loadout summary');
-    await alice.waitForTimeout(200);
+    assert((await alice.locator('.shop-summary').innerText()).includes('鲜虾秘饵'), 'equipped bait appears in the workshop summary');
+    await alice.waitForTimeout(220);
+    await alice.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 6000 });
     await screenshot(alice, 'shop.png');
     const coinsAfterPurchase = toInteger(await alice.locator('#stat-coins').innerText());
-    assert(coinsAfterPurchase === coinsBeforeBuy - 90, 'top bar coins agree with the shop balance after equipping');
+    assert(coinsAfterPurchase === coinsBeforeBuy - 90, 'top-bar coins agree with the workshop balance after equipping');
     await alice.locator('[aria-label="关闭渔具工坊"]').click();
     await alice.waitForFunction(() => !document.querySelector('.shop-modal'));
+    assert(await alice.locator('#pointer-capture').isVisible(), 'closing the workshop returns to the click-to-resume overlay in first-person mode');
 
-    // ---- Bob uses the keyboard and breaks his line by holding too long --------
-    await bob.evaluate(() => {
-      const active = document.activeElement;
-      if (active instanceof HTMLElement) active.blur();
-    });
-    await bob.waitForFunction(() => {
-      const button = document.querySelector('#action-button');
-      return button && button.dataset.state === 'cast' && !button.disabled;
-    }, null, { timeout: 12_000 });
-    await bob.keyboard.press('Space');
-    await bob.waitForFunction(() => document.querySelector('#action-button')?.dataset.state === 'bite', null, { timeout: 8000 });
-    await bob.keyboard.press('Space');
-    await bob.waitForFunction(() => document.querySelector('#action-button')?.dataset.state === 'reel', null, { timeout: 5000 });
-    await bob.keyboard.down('Space');
-    let bobCaughtWhileHolding = false;
-    try {
-      await bob.waitForFunction(() => document.querySelector('#action-button')?.dataset.state !== 'reel', null, { timeout: 20_000 });
-      bobCaughtWhileHolding = (await bob.locator('.catch-modal').count()) > 0;
-    } finally {
-      await bob.keyboard.up('Space');
-    }
-    assert(!bobCaughtWhileHolding, 'continuous holding with starter gear cannot land the fish; releasing tension is required');
-    await bob.waitForFunction(() => [...document.querySelectorAll('.toast-warn')].some((node) => node.textContent?.includes('断线')), null, { timeout: 4000 });
-    assert((await bob.locator('.toast-warn').last().innerText()).includes('断线'), 'holding the reel too long breaks the line and explains why');
-    assert((await bob.locator('#stat-catches').innerText()).trim() === '0', 'a broken line does not grant a catch or coins');
+    await alice.locator('#btn-anglers').click();
+    await alice.waitForSelector('.anglers-modal');
+    await alice.waitForFunction(({ bob, alice }) => {
+      const rows = [...document.querySelectorAll('.angler-row')];
+      return rows.length >= 2
+        && rows.some((row) => row.textContent?.includes(bob) && row.textContent?.includes('1/17') && row.textContent?.includes('00:00:00') === false)
+        && rows.some((row) => row.textContent?.includes(alice) && row.textContent?.includes('鲜虾秘饵'));
+    }, { bob: bobName, alice: aliceName }, { timeout: 6000 });
+    const directoryRows = (await alice.locator('.angler-row').allInnerTexts()).map(normalize);
+    const bobRow = directoryRows.find((row) => row.includes(bobName));
+    const aliceRow = directoryRows.find((row) => row.includes(aliceName));
+    assert(Boolean(bobRow) && Boolean(aliceRow), 'the directory lists both Alice and offline Bob');
+    assert(/游戏用时 (?!00:00:00)\d{2}:\d{2}:\d{2}/.test(bobRow), 'Bob’s game time is visible in the angler directory');
+    assert(bobRow.includes('图鉴 1/17') && bobRow.includes('解锁海域 1/3') && bobRow.includes('累计渔获 1 条'), 'Bob’s collection, unlocked spots and catch progress are visible');
+    assert(bobRow.includes('最大') && bobRow.includes('当前钓具：'), 'Bob’s biggest catch and current tackle are visible');
+    assert(aliceRow.includes(`累计渔获 ${catches} 条`) && aliceRow.includes('鲜虾秘饵'), 'Alice’s own progress and newly equipped bait are in the directory');
+    // Let the modal's fade-in finish before capturing documentation screenshots.
+    await alice.waitForTimeout(350);
+    assert(await alice.locator('.anglers-modal').isVisible(), 'the angler directory modal is visible');
+    await screenshot(alice, 'anglers.png');
+    await alice.locator('[aria-label="关闭渔夫名录"]').click();
+    await alice.waitForFunction(() => !document.querySelector('.anglers-modal'));
 
-    // ---- Reload state through logout/login -------------------------------------
+    // -----------------------------------------------------------------
+    // 5. Persistence across logout/login, then mobile lobby layout
+    // -----------------------------------------------------------------
     const playTimeBeforeLogout = (await alice.locator('#stat-time').innerText()).trim();
-    assert(playTimeBeforeLogout !== '00:00:00', `live play time has advanced (${playTimeBeforeLogout})`);
+    assert(playTimeBeforeLogout !== '00:00:00', `live game time advances while logged in (${playTimeBeforeLogout})`);
+    assert(clockSeconds(playTimeBeforeLogout) >= timeBeforeShop, 'displayed game time stays monotonic through catch, workshop and directory updates');
     await alice.locator('#btn-logout').click();
     await alice.waitForSelector('#auth-screen:not(.is-hidden)', { timeout: 5000 });
     await alice.waitForFunction(() => document.querySelector('#auth-submit-label')?.textContent?.includes('登录，去海边'));
-    await alice.locator('#auth-username').fill(aliceName);
-    await alice.locator('#auth-password').fill(password);
-    await alice.locator('#auth-submit').click();
-    await alice.waitForSelector('#game-shell:not(.is-hidden)', { timeout: 15_000 });
-    await alice.waitForFunction(() => document.querySelectorAll('.spot-card').length === 3);
-    await alice.waitForTimeout(350);
+    await loginAccount(alice, aliceName);
     assert(toInteger(await alice.locator('#stat-coins').innerText()) === coinsAfterPurchase, 'coins persist after logout and login');
     assert((await alice.locator('#stat-catches').innerText()).trim() === String(catches), 'catch total persists after logout and login');
     const playTimeAfterLogin = (await alice.locator('#stat-time').innerText()).trim();
-    const secondsBefore = playTimeBeforeLogout.split(':').map(Number).reduce((total, part) => total * 60 + part, 0);
-    const secondsAfter = playTimeAfterLogin.split(':').map(Number).reduce((total, part) => total * 60 + part, 0);
-    assert(secondsAfter >= secondsBefore && secondsAfter > 0, `play time persists and does not reset (${playTimeBeforeLogout} → ${playTimeAfterLogin})`);
+    assert(clockSeconds(playTimeAfterLogin) >= clockSeconds(playTimeBeforeLogout) && clockSeconds(playTimeBeforeLogout) > 0,
+      `game time persists and never resets (${playTimeBeforeLogout} → ${playTimeAfterLogin})`);
     assert((await alice.locator('.loadout-rows').innerText()).includes('鲜虾秘饵'), 'the equipped bait persists in the next session');
+    assert((normalize(await alice.locator('#lobby-aside').innerText())).includes(bobName), 'offline Bob is still visible after Alice logs back in');
     await alice.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 5000 });
     await screenshot(alice, 'lobby-return.png');
-
-    // ---- A mobile-sized viewport can log in, see the lobby and enter a room ----
     await alice.locator('#btn-logout').click();
     await alice.waitForSelector('#auth-screen:not(.is-hidden)', { timeout: 5000 });
-    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+
+    mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
     const mobile = await mobileContext.newPage();
     track(mobile, 'Mobile');
     await waitForPageReady(mobile);
-    await mobile.screenshot({ path: path.join(screenshotDir, 'mobile-auth.png') });
-    await mobile.locator('#auth-username').fill(aliceName);
-    await mobile.locator('#auth-password').fill(password);
-    await mobile.locator('#auth-submit').click();
-    await mobile.waitForSelector('#game-shell:not(.is-hidden)', { timeout: 15_000 });
-    await mobile.waitForFunction(() => document.querySelectorAll('.spot-card').length === 3);
-    await mobile.waitForTimeout(400);
-    const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert(overflow <= 1, `mobile lobby has no horizontal overflow (${overflow}px)`);
-    await mobile.screenshot({ path: path.join(screenshotDir, 'mobile-lobby.png') });
-    await mobile.locator('#spot-cards [data-action="enter-room"]').first().click();
-    await mobile.waitForSelector('#room-view:not(.is-hidden)', { timeout: 8000 });
-    await mobile.waitForTimeout(450);
-    assert(await mobile.locator('#action-button').isVisible(), 'mobile room shows the primary fishing button');
-    const mobileRoomOverflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    assert(mobileRoomOverflow <= 1, `mobile room has no horizontal overflow (${mobileRoomOverflow}px)`);
-    await mobile.screenshot({ path: path.join(screenshotDir, 'mobile-room.png') });
+    await screenshot(mobile, 'mobile-auth.png');
+    await loginAccount(mobile, aliceName);
+    const mobileOverflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert(mobileOverflow <= 1, `mobile lobby has no horizontal overflow (${mobileOverflow}px)`);
+    assert((normalize(await mobile.locator('#lobby-aside').innerText())).includes(bobName), 'mobile lobby also shows other anglers’ progress');
+    await mobile.waitForTimeout(350);
+    await screenshot(mobile, 'mobile-lobby.png');
     await mobileContext.close();
+    mobileContext = null;
 
     if (browserErrors.length > 0) {
       throw new Error(`Browser reported errors:\n${browserErrors.join('\n')}`);
     }
-    console.log('\nALL BROWSER CHECKS PASSED');
-    console.log(`Result: ${catches} catches, ${coinsAfterPurchase} coins, equipped bait persisted, play time ${playTimeBeforeLogout} → ${playTimeAfterLogin}.`);
+    console.log('\nALL V0.2 BROWSER CHECKS PASSED');
+    console.log(`Result: ${catches} catches by Alice, coins ${coinsBeforeBuy} → ${coinsAfterPurchase}, medium power ${firstCatch.lastCast.powerPermille}‰ → full power ${fullCast.lastCast.powerPermille}‰ (${firstCatch.lastCast.distanceMeters.toFixed(2)} m → ${fullCast.lastCast.distanceMeters.toFixed(2)} m).`);
+    console.log(`Bob (offline in directory): ${bobCatch.fishName} · ${bobCatch.castInfo}`);
   } finally {
+    await mobileContext?.close().catch(() => {});
     await aliceContext?.close().catch(() => {});
     await bobContext?.close().catch(() => {});
     await browser.close().catch(() => {});
@@ -404,7 +521,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\nBROWSER SMOKE FAILED');
+  console.error('\nV0.2 BROWSER SMOKE FAILED');
   console.error(error);
   if (browserErrors.length > 0) {
     console.error('Collected browser errors:\n' + browserErrors.join('\n'));
