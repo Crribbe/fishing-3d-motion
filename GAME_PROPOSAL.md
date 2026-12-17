@@ -208,6 +208,7 @@ V0.2 是单人游戏，但一竿里的等待、咬钩窗口、逐 tick 的张力
 - 前端：`pnpm --dir frontend build` 通过（`tsc --noEmit` + Vite）。
 - 浏览器：`pnpm smoke` 全通过（最新一次：点击进入后首次即锁定；Alice 2 条，金币购买前后 300→210，中等→满幅 476‰→1000‰，11.19 m→18.00 m；Bob 离线档案可见；手机无横向溢出；**Pointer Lock 被拒绝时自动兼容模式通过**）。截图在 `docs/screenshots/`（含 `compat-mode.png`）。
 - 交付：任务分支 `feat/wjj/fishing-first-person`；更新后的 `README.md`、`GAME_PROPOSAL.md`、`docs/PROTOCOL.md`、`docs/ASSET_GUIDE.md`、截图与构建 JAR `target/tide-harbor-0.1.0.jar`。
+- Windows EXE：`scripts/build-exe.cmd` 使用 JDK 21 `jpackage` 生成 `release/TideHarbor/TideHarbor.exe`（内置精简 Java 21 运行时与完整应用 JAR），压缩包 `release/TideHarbor-Windows-x64.zip`。实际启动 EXE 后 `/api/health` 为 `database: up`，浏览器通过该 EXE 服务完成注册、自动锁定鼠标、环顾、蓄力与 CAST（`powerPermille=1000`、`distanceMeters=18.0`、`rarityBonus=0.8`）；仍依赖本机 MySQL 8（未打包 MySQL）。临时目录已通过 `-Djava.io.tmpdir=$APPDIR` 放在可写的 app 目录，并实际验证。
 
 ---
 

@@ -80,6 +80,7 @@ java -jar target\tide-harbor-0.1.0.jar
 浏览器打开 **http://localhost:8080**。
 
 - 一键脚本：先 `.\scripts\build.cmd`（需要 PATH 中有 pnpm），再 `.\scripts\run.cmd`。
+- **不想装 Java / 想双击启动**：使用 Windows 免安装 EXE，见下方 2.6。
 - 默认监听 `0.0.0.0:8080`；改端口可设 `FISHING_PORT=9090`。
 - 本次仓库交付物包含已构建 JAR：`target/tide-harbor-0.1.0.jar`（构建产物，不入 Git）。
 - 本地开发库保留了最近一次浏览器验收留下的两位演示渔夫（例如 `海风_…` / `灯塔_…`），新注册账号即可在名录里看到他们；要空白库请用上面的清理脚本。
@@ -105,6 +106,36 @@ pnpm dev     # http://localhost:5173，/api 与 /ws 代理到 127.0.0.1:8080
 | `FISHING_TEST_DB_USER` / `FISHING_TEST_DB_PASSWORD` | 同开发账号 / 密码 | 测试库账号（可选） |
 
 玩法数值在 [application.yml](src/main/resources/application.yml) 的 `fishing` 段；测试覆盖值在 [application-test.yml](src/test/resources/application-test.yml)。V0.2 已移除 `FISHING_ROOM_CAPACITY` 等多人配置。
+
+### 2.6 Windows 可运行 EXE（免安装文件夹）
+
+已构建好的 Windows 版本位于 `release/`（构建产物，不入 Git）：
+
+- 双击运行：**`release\TideHarbor\TideHarbor.exe`**
+- 分享 / 拷贝用压缩包：**`release\TideHarbor-Windows-x64.zip`**（约 76.8 MB，解压后保留整个 `TideHarbor` 文件夹）
+- 校验值：`release\TideHarbor-Windows-x64.zip.sha256`
+
+**启动**：双击 `TideHarbor.exe` → 出现黑色命令行窗口并显示 Spring Boot 日志 → 约 3–4 秒后默认浏览器自动打开 `http://localhost:8080`（若没有自动打开，请手动访问该地址）。窗口内出现 `Started TideHarborApplication` 即启动完成。
+
+**关闭**：在黑色窗口按 `Ctrl + C`（若提示“终止批处理操作吗(Y/N)？”输入 `Y`）；或直接关闭该窗口。只关闭浏览器不会停止后台游戏服务。
+
+**包含什么**：`TideHarbor.exe`（JDK 21 jpackage 生成）、`app\tide-harbor-0.1.0.jar`（Spring Boot 应用与前端的完整 JAR）、`runtime\`（精简 Java 21 运行时）、`README-Windows.txt`、`VERSION.txt`。**不需要另外安装 Java**，但不能只复制 exe 单个文件——`app\`、`runtime\` 必须和 exe 放在同一文件夹。
+
+**仍然需要 MySQL 8**：默认连接本机 `127.0.0.1:3306` 的 `fishing_game`，账号 `fishing_app / fishing_dev_pw`（当前本机 MySQL 服务已配置好，直接双击即可）。压缩包**不包含** MySQL 安装包/数据；复制到另一台电脑前，需要在那台电脑准备 MySQL 8 并初始化数据库，或通过 `FISHING_DB_URL` / `FISHING_DB_USER` / `FISHING_DB_PASSWORD` 指向已有数据库。请把整个文件夹放在有写入权限的位置（如桌面或 `D:\Games`，不要放进只读的 `Program Files`）；Tomcat/JVM 的临时文件会写在 `app\` 内（打包时已设置 `-Djava.io.tmpdir=$APPDIR`，避免某些环境无法使用系统临时目录的问题）。
+
+**打包命令**：
+
+```powershell
+.\scripts\build-exe.cmd
+```
+
+该脚本先执行 `scripts\build.cmd`（pnpm 构建前端 + `mvn clean package` 并跑完 23 个测试），再用 JDK 21 的 `jpackage` 生成 app-image、复制说明文件、重新生成 ZIP 与 SHA-256。需要 PATH 中有 pnpm 与 Maven，能找到 JDK 21 的 `jpackage`（自动尝试 `JAVA_HOME`、`D:\Java21` 和 PATH）。也可以单独执行 `mvn clean package` 后运行：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-exe.ps1
+```
+
+**已验证**：实际启动打包后的 `TideHarbor.exe`（`FISHING_OPEN_BROWSER=false` 仅用于测试不弹浏览器）→ `/api/health` 返回 `database: up` → 真实浏览器打开由 EXE 提供的页面 → 注册 → 自动锁定鼠标 → 环顾（yaw/pitch 变化）→ 按住左键拖动蓄力 → 松开后服务器返回 CASTING、`powerPermille=1000`、`distanceMeters=18.0`、`rarityBonus=0.8`；关闭测试实例后 8080 端口释放。运行日志直接在黑色窗口显示；源码为 `packaging\windows\`（图标生成脚本、打包脚本与 `README-Windows.txt`）。
 
 ---
 
@@ -229,7 +260,9 @@ frontend/e2e/smoke.mjs              V0.2 真实浏览器验收（Pointer Lock + 
 docs/PROTOCOL.md                    REST + WS 权威协议
 docs/ASSET_GUIDE.md                 场景占位与 GLB 素材替换说明
 GAME_PROPOSAL.md                    V0.2 产品方案与验收口径
-scripts/                            setup-db.cmd / build.cmd / run.cmd / clean-dev-data.sql
+packaging/windows/                  build-exe.ps1 / make-icon.py / 图标 / README-Windows.txt
+scripts/                            setup-db.cmd / build.cmd / build-exe.cmd / run.cmd / clean-dev-data.sql
+release/                            Windows EXE、运行时与 ZIP（构建产物，已 gitignore）
 ```
 
 ---
@@ -285,6 +318,14 @@ java -jar target\tide-harbor-0.1.0.jar
 ```
 
 Vite 构建体积约：JS 646 kB（gzip ~171 kB），CSS 62 kB（gzip ~14 kB）。
+
+Windows EXE 打包检查：
+
+```powershell
+.\scripts\build-exe.cmd
+Get-Item release\TideHarbor\TideHarbor.exe
+Get-FileHash release\TideHarbor-Windows-x64.zip -Algorithm SHA256
+```
 
 ---
 
