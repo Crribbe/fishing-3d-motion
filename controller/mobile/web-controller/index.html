@@ -1,0 +1,488 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>体感手柄 · 手机端</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --text: #191919;
+    --text-2: #666666;
+    --border: rgba(11, 11, 11, 0.10);
+    --primary: #257de0;
+    --danger: #dc3c3d;
+    --good: #0aac23;
+    --warning: #fbb315;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --border: rgba(255, 255, 255, 0.10);
+      --primary: #338ced;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html, body { margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .wrap { max-width: 520px; margin: 0 auto; padding: 16px 16px 40px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+  h1 { margin: 0; font-size: 20px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 6px 10px;
+          background: var(--surface); border: 1px solid var(--border); border-radius: 999px; }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+  .chip.good .dot { background: var(--good); }
+  .chip.warning .dot { background: var(--warning); }
+
+  .warn { display: none; margin-bottom: 12px; padding: 12px 14px; font-size: 13px; line-height: 1.5;
+          background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--warning); border-radius: 10px; }
+  .warn.show { display: block; }
+
+  .primary { width: 100%; padding: 16px; margin-bottom: 12px; font: inherit; font-size: 17px; font-weight: 600;
+             color: #fff; background: var(--primary); border: none; border-radius: 14px; cursor: pointer; touch-action: manipulation; }
+  .primary.stop { background: var(--danger); }
+  .primary:disabled { opacity: 0.6; }
+
+  .msg { margin-bottom: 12px; padding: 10px 14px; font-size: 13px; line-height: 1.5; border-radius: 10px;
+         background: var(--surface); border: 1px solid var(--border); }
+  .msg:empty { display: none; }
+
+  .kv { display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; font-size: 14px;
+        background: var(--surface); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 8px; }
+  .kv span { color: var(--text-2); }
+  .kv b { font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .card { padding: 12px 14px; margin-top: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .card h2 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+  .card h2 .muted { font-weight: 400; color: var(--text-2); }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 4px 0; font-size: 15px; }
+  .row span { color: var(--text-2); }
+  .row .num { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 500; }
+
+  footer { margin-top: 14px; font-size: 12px; line-height: 1.6; color: var(--text-2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>体感手柄 · 手机端</h1>
+    <div class="chip" id="statusChip"><span class="dot"></span><span id="statusChipText">未连接</span></div>
+  </header>
+
+  <div class="warn" id="secureWarn">
+    <b>当前页面不是 HTTPS 安全上下文。</b><br>
+    浏览器只在 HTTPS（或 localhost）下派发传感器事件，请通过
+    <code>https://&lt;PC的IP&gt;:8443/phone</code> 打开本页面，并使用受信任的证书（见 README 的 mkcert 步骤）。
+  </div>
+
+  <button class="primary" id="toggleBtn" type="button">开始采集并连接</button>
+  <div class="msg" id="msg"></div>
+
+  <div class="kv"><span>传感器权限</span><b id="permState">未请求</b></div>
+  <div class="kv"><span>WebSocket</span><b id="wsState">未连接</b></div>
+  <div class="kv"><span>发送采样率</span><b><span id="rateVal">0</span> Hz</b></div>
+  <div class="kv"><span>往返延迟 RTT</span><b><span id="rttVal">—</span> ms</b></div>
+  <div class="kv"><span>累计发送</span><b id="sentVal">0</b></div>
+
+  <section class="card">
+    <h2>加速度（含重力） <span class="muted">m/s²</span></h2>
+    <div class="row"><span>x</span><span class="num" id="accX">—</span></div>
+    <div class="row"><span>y</span><span class="num" id="accY">—</span></div>
+    <div class="row"><span>z</span><span class="num" id="accZ">—</span></div>
+  </section>
+
+  <section class="card">
+    <h2>角速度 <span class="muted">°/s</span></h2>
+    <div class="row"><span>α（绕 z）</span><span class="num" id="rotA">—</span></div>
+    <div class="row"><span>β（绕 x）</span><span class="num" id="rotB">—</span></div>
+    <div class="row"><span>γ（绕 y）</span><span class="num" id="rotG">—</span></div>
+  </section>
+
+  <section class="card">
+    <h2>姿态角 <span class="muted">°</span></h2>
+    <div class="row"><span>α</span><span class="num" id="oriA">—</span></div>
+    <div class="row"><span>β</span><span class="num" id="oriB">—</span></div>
+    <div class="row"><span>γ</span><span class="num" id="oriG">—</span></div>
+  </section>
+
+  <footer>
+    提示：点击「开始采集并连接」后，iOS 会弹出「允许访问运动与方向」的授权弹窗，请点允许。
+    保持本页面在前台；页面已自动申请屏幕常亮。数据经 Wi-Fi WebSocket 实时发送到 PC。
+  </footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var PROTOCOL_VERSION = 0;
+  var $ = function (id) { return document.getElementById(id); };
+
+  var state = {
+    running: false,
+    ws: null,
+    wsConnected: false,
+    motionSeq: 0,
+    orientSeq: 0,
+    sent: 0,
+    motionInSecond: 0,
+    rate: 0,
+    rtt: null,
+    lastMotion: null,
+    lastOrient: null,
+    lastMotionAt: 0,
+    permState: '未请求',
+    wakeLock: null,
+    timers: [],
+    onMotion: null,
+    onOrient: null
+  };
+
+  function round3(v) {
+    if (typeof v !== 'number' || !isFinite(v)) return null;
+    return Math.round(v * 1000) / 1000;
+  }
+
+  function vec3(o) {
+    if (!o) return null;
+    var v = { x: round3(o.x), y: round3(o.y), z: round3(o.z) };
+    // 三个分量都拿不到时视为无效数据，避免监视端画出“全空”的波形
+    if (v.x === null && v.y === null && v.z === null) return null;
+    return v;
+  }
+
+  function fmt(v, digits) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+    return v.toFixed(digits === undefined ? 2 : digits);
+  }
+
+  function detectDevice() {
+    var ua = navigator.userAgent;
+    if (/iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/.test(ua)) return 'iPhone';
+    if (/Android/.test(ua)) return 'Android';
+    return 'Web';
+  }
+
+  function showMessage(text) {
+    $('msg').textContent = text || '';
+  }
+
+  function send(msg) {
+    var ws = state.ws;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }
+
+  // ------------------------------------------------------------------ 权限
+  // iOS 13+ 必须在「用户点击」的调用栈里调用 requestPermission()；
+  // 两个 API 的调用要先同步发出、再一起 await，避免第一次 await 消耗掉用户手势上下文。
+  // 其它浏览器（Android Chrome / 桌面）没有这个方法，直接视为可用。
+  async function requestSensorPermission() {
+    var motionReq = null;
+    var orientReq = null;
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      try { motionReq = DeviceMotionEvent.requestPermission(); } catch (err) { return false; }
+    }
+    if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
+      try { orientReq = DeviceOrientationEvent.requestPermission(); } catch (err) { orientReq = null; }
+    }
+    if (motionReq) {
+      try {
+        var res = await motionReq;
+        if (res !== 'granted') return false;
+      } catch (err) {
+        return false;
+      }
+    }
+    if (orientReq) {
+      try { await orientReq; } catch (err) { /* 姿态角为可选数据源，失败不影响采集 */ }
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------------ 传感器
+  function handleMotion(e) {
+    if (!state.running) return;
+    var rot = null;
+    if (e.rotationRate) {
+      rot = {
+        alpha: round3(e.rotationRate.alpha),
+        beta: round3(e.rotationRate.beta),
+        gamma: round3(e.rotationRate.gamma)
+      };
+      if (rot.alpha === null && rot.beta === null && rot.gamma === null) rot = null;
+    }
+    var msg = {
+      v: PROTOCOL_VERSION,
+      type: 'motion',
+      seq: ++state.motionSeq,
+      t: round3(performance.now()),
+      acc: vec3(e.accelerationIncludingGravity),
+      accg: vec3(e.acceleration),
+      rot: rot,
+      interval: round3(e.interval)
+    };
+    state.lastMotion = msg;
+    state.lastMotionAt = Date.now();
+    state.motionInSecond++;
+    state.sent++;
+    send(msg);
+  }
+
+  function handleOrient(e) {
+    if (!state.running) return;
+    var msg = {
+      v: PROTOCOL_VERSION,
+      type: 'orient',
+      seq: ++state.orientSeq,
+      t: round3(performance.now()),
+      alpha: round3(e.alpha),
+      beta: round3(e.beta),
+      gamma: round3(e.gamma)
+    };
+    state.lastOrient = msg;
+    state.sent++;
+    send(msg);
+  }
+
+  function attachSensors() {
+    if (!state.onMotion) {
+      state.onMotion = handleMotion;
+      state.onOrient = handleOrient;
+    }
+    window.addEventListener('devicemotion', state.onMotion);
+    window.addEventListener('deviceorientation', state.onOrient);
+  }
+
+  function detachSensors() {
+    if (state.onMotion) window.removeEventListener('devicemotion', state.onMotion);
+    if (state.onOrient) window.removeEventListener('deviceorientation', state.onOrient);
+  }
+
+  // ------------------------------------------------------------------ 定时任务
+  function clearTimers() {
+    for (var i = 0; i < state.timers.length; i++) clearInterval(state.timers[i]);
+    state.timers = [];
+  }
+
+  function startTimers() {
+    clearTimers();
+    // 每 1 秒 ping 一次，测 RTT
+    state.timers.push(setInterval(function () {
+      state.pingT = performance.now();
+      send({ v: PROTOCOL_VERSION, type: 'ping', t: round3(state.pingT) });
+    }, 1000));
+    // 每 1 秒上报一次发送端统计
+    state.timers.push(setInterval(function () {
+      state.rate = state.motionInSecond;
+      state.motionInSecond = 0;
+      send({
+        v: PROTOCOL_VERSION,
+        type: 'stats',
+        t: round3(performance.now()),
+        rate: state.rate,
+        rtt: state.rtt === null ? null : round3(state.rtt),
+        sent: state.sent
+      });
+    }, 1000));
+    // 每 100 ms 刷新一次界面
+    state.timers.push(setInterval(updateUi, 100));
+  }
+
+  // ------------------------------------------------------------------ 屏幕常亮
+  // 屏幕 Wake Lock 在页面切到后台时会自动释放，切回来要重新申请。
+  // 用 token 防止异步竞态：stop() 之后才返回的申请要立即释放。
+  var wakeToken = 0;
+
+  async function acquireWakeLock() {
+    if (!('wakeLock' in navigator)) return;
+    var token = ++wakeToken;
+    try {
+      var sentinel = await navigator.wakeLock.request('screen');
+      if (token !== wakeToken || !state.running) {
+        try { await sentinel.release(); } catch (err) { /* 忽略 */ }
+        return;
+      }
+      state.wakeLock = sentinel;
+      sentinel.addEventListener('release', function () {
+        if (state.wakeLock === sentinel) state.wakeLock = null;
+      });
+    } catch (err) { /* 不支持或被拒绝时忽略 */ }
+  }
+
+  async function releaseWakeLock() {
+    wakeToken++;
+    var sentinel = state.wakeLock;
+    state.wakeLock = null;
+    if (sentinel) {
+      try { await sentinel.release(); } catch (err) { /* 忽略 */ }
+    }
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && state.running && !state.wakeLock) {
+      acquireWakeLock();
+    }
+  });
+
+  // ------------------------------------------------------------------ 连接管理
+  function openSocket() {
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var ws = new WebSocket(proto + location.host + '/ws?role=phone');
+    state.ws = ws;
+
+    ws.onopen = function () {
+      if (state.ws !== ws) return;            // 旧连接的迟到回调，忽略
+      state.wsConnected = true;
+      send({ v: PROTOCOL_VERSION, type: 'hello', role: 'phone', device: detectDevice(), ua: navigator.userAgent });
+      attachSensors();
+      startTimers();
+      updateUi();
+    };
+
+    ws.onmessage = function (ev) {
+      if (state.ws !== ws) return;
+      var msg;
+      try { msg = JSON.parse(ev.data); } catch (err) { return; }
+      if (msg.type === 'pong' && typeof msg.t === 'number') {
+        state.rtt = performance.now() - msg.t;
+      }
+    };
+
+    ws.onclose = function () {
+      if (state.ws !== ws) return;            // 主动 stop() 后旧连接的 close，忽略
+      state.wsConnected = false;
+      if (state.running) {
+        // 采集中连接意外断开：停止采集并提示
+        stop('连接已断开，请点击按钮重新开始。');
+      } else {
+        updateUi();
+      }
+    };
+
+    ws.onerror = function () {
+      if (state.ws !== ws) return;
+      try { ws.close(); } catch (err) { /* 忽略 */ }
+    };
+  }
+
+  async function start() {
+    if (!window.isSecureContext) {
+      showMessage('当前页面不是 HTTPS，浏览器不会派发传感器事件。请用 https:// 地址打开本页面。');
+      return;
+    }
+    showMessage('');
+    $('toggleBtn').disabled = true;
+    var granted = await requestSensorPermission();
+    $('toggleBtn').disabled = false;
+
+    state.permState = granted ? '已授权' : '被拒绝';
+    if (!granted) {
+      showMessage('传感器权限被拒绝。请到浏览器设置里允许「运动与方向访问」后刷新页面重试。');
+      updateUi();
+      return;
+    }
+
+    state.running = true;
+    state.sent = 0;
+    state.motionInSecond = 0;
+    state.rate = 0;
+    state.rtt = null;
+    state.lastMotion = null;
+    state.lastOrient = null;
+    state.lastMotionAt = 0;
+    state.motionSeq = 0;
+    state.orientSeq = 0;
+    state.pingT = null;
+    setToggleButton();
+    openSocket();
+    acquireWakeLock();
+    updateUi();
+  }
+
+  function stop(reason) {
+    state.running = false;
+    detachSensors();
+    clearTimers();
+    if (state.ws) {
+      var ws = state.ws;
+      state.ws = null;
+      state.wsConnected = false;
+      try { ws.close(1000); } catch (err) { /* 忽略 */ }
+    }
+    releaseWakeLock();
+    setToggleButton();
+    updateUi();
+    if (reason) showMessage(reason);
+  }
+
+  function setToggleButton() {
+    var btn = $('toggleBtn');
+    btn.textContent = state.running ? '停止采集' : '开始采集并连接';
+    btn.classList.toggle('stop', state.running);
+  }
+
+  // ------------------------------------------------------------------ 界面刷新
+  function updateUi() {
+    var chip = $('statusChip');
+    var chipText = $('statusChipText');
+    var fresh = Date.now() - state.lastMotionAt < 2000;
+    var cls = 'chip', text;
+    if (!state.running) { text = '未连接'; }
+    else if (!state.wsConnected) { text = '连接中…'; }
+    else if (fresh) { cls += ' good'; text = '采集中 · 已连接'; }
+    else { cls += ' warning'; text = '已连接 · 等待传感器数据'; }
+    chip.className = cls;
+    chipText.textContent = text;
+
+    $('permState').textContent = state.permState;
+    $('wsState').textContent = state.wsConnected ? '已连接' : '未连接';
+    $('rateVal').textContent = String(state.rate);
+    $('rttVal').textContent = state.rtt === null ? '—' : state.rtt.toFixed(1);
+    $('sentVal').textContent = String(state.sent);
+
+    var m = state.lastMotion;
+    var acc = m && m.acc ? m.acc : {};
+    var rot = m && m.rot ? m.rot : {};
+    $('accX').textContent = fmt(acc.x);
+    $('accY').textContent = fmt(acc.y);
+    $('accZ').textContent = fmt(acc.z);
+    $('rotA').textContent = fmt(rot.alpha);
+    $('rotB').textContent = fmt(rot.beta);
+    $('rotG').textContent = fmt(rot.gamma);
+
+    var o = state.lastOrient || {};
+    $('oriA').textContent = fmt(o.alpha);
+    $('oriB').textContent = fmt(o.beta);
+    $('oriG').textContent = fmt(o.gamma);
+  }
+
+  // ------------------------------------------------------------------ 启动
+  if (!window.isSecureContext) {
+    $('secureWarn').classList.add('show');
+  }
+
+  $('toggleBtn').addEventListener('click', function () {
+    if (state.running) stop();
+    else start();
+  });
+
+  updateUi();
+})();
+</script>
+</body>
+</html>

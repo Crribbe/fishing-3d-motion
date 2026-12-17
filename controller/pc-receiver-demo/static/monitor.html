@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>体感手柄 · PC 实时监视器</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f9f9f9;
+    --surface: #ffffff;
+    --text: #191919;
+    --text-2: #666666;
+    --grid: #e7e7e7;
+    --axis: #c2c2c2;
+    --border: rgba(11, 11, 11, 0.10);
+    --series-1: #257de0;  /* x / α */
+    --series-2: #f47230;  /* y / β */
+    --series-3: #00b894;  /* z / γ */
+    --good: #0aac23;
+    --warning: #fbb315;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0b0b0b;
+      --surface: #191919;
+      --text: #efefef;
+      --text-2: #9c9c9c;
+      --grid: #303030;
+      --axis: #474747;
+      --border: rgba(255, 255, 255, 0.10);
+      --series-1: #338ced;
+      --series-2: #e76624;
+      --series-3: #00a888;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 48px; }
+
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  .sub { margin: 0; font-size: 13px; color: var(--text-2); }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; font-size: 13px;
+          background: var(--surface); border: 1px solid var(--border); border-radius: 999px; }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-2); }
+  .pill.good .dot { background: var(--good); }
+  .pill.warning .dot { background: var(--warning); }
+
+  .phone-link { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 16px;
+                padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .phone-link .label { font-size: 13px; color: var(--text-2); }
+  .phone-link .url-select { font: inherit; font-size: 14px; font-weight: 600; color: var(--text);
+                            background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+                            padding: 6px 8px; max-width: 100%; }
+  .phone-link .actions { display: inline-flex; gap: 8px; margin-left: auto; }
+  button { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+           border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button:hover { border-color: var(--axis); }
+  a.link { color: var(--text); text-decoration: underline; text-underline-offset: 2px; font-size: 13px; }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .tile { padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .tile-label { font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+  .tile-value { font-size: 22px; font-weight: 600; }
+  #deviceName { font-size: 18px; }
+  .unit { margin-left: 4px; font-size: 13px; font-weight: 400; color: var(--text-2); }
+
+  .readouts { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .card { padding: 12px 16px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .card h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+  .card h2 .muted { font-weight: 400; color: var(--text-2); }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; font-size: 14px; }
+  .axis { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  .charts { display: grid; grid-template-columns: 1fr; gap: 12px; }
+  @media (min-width: 900px) { .charts { grid-template-columns: 1fr 1fr; } }
+  .chart-card { margin: 0; padding: 12px 16px 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; }
+  .chart-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+  .chart-title { font-size: 13px; font-weight: 600; }
+  .chart-title .muted { font-weight: 400; color: var(--text-2); }
+  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--text-2); }
+  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+  .key { display: inline-block; width: 14px; height: 2px; border-radius: 1px; }
+  canvas.chart { display: block; width: 100%; height: 230px; }
+
+  footer { margin-top: 16px; font-size: 12px; color: var(--text-2); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>体感手柄 · 实时监视器</h1>
+      <p class="sub">手机传感器 → Wi-Fi WebSocket → PC 实时显示（数据协议 v0.1）</p>
+    </div>
+    <div class="pill muted" id="statusPill"><span class="dot"></span><span id="statusPillText">正在连接接收端…</span></div>
+  </header>
+
+  <section class="phone-link">
+    <span class="label">手机端页面（同一 Wi-Fi 下用手机浏览器打开）</span>
+    <select id="phoneUrl" class="url-select" aria-label="手机端页面地址"></select>
+    <span class="actions">
+      <button id="copyBtn" type="button">复制</button>
+      <a class="link" id="openPhoneLink" href="/phone" target="_blank" rel="noopener">新窗口打开</a>
+    </span>
+  </section>
+
+  <section class="tiles">
+    <div class="tile">
+      <div class="tile-label">控制器</div>
+      <div class="tile-value" id="deviceName">未连接</div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">到达率（motion）</div>
+      <div class="tile-value"><span id="rateVal">0</span><span class="unit">Hz</span></div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">端到端 RTT（ping/pong）</div>
+      <div class="tile-value"><span id="rttVal">—</span><span class="unit">ms</span></div>
+    </div>
+    <div class="tile">
+      <div class="tile-label">倾角 θ（z 轴 ↔ 竖直）</div>
+      <div class="tile-value"><span id="tiltVal">—</span><span class="unit">°</span></div>
+    </div>
+  </section>
+
+  <section class="readouts">
+    <div class="card">
+      <h2>加速度（含重力） <span class="muted">m/s²</span></h2>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-1)"></i>x</span><span class="num" id="accX">—</span></div>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-2)"></i>y</span><span class="num" id="accY">—</span></div>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-3)"></i>z</span><span class="num" id="accZ">—</span></div>
+    </div>
+    <div class="card">
+      <h2>线性加速度 <span class="muted">m/s²</span></h2>
+      <div class="row"><span class="axis">x</span><span class="num" id="accgX">—</span></div>
+      <div class="row"><span class="axis">y</span><span class="num" id="accgY">—</span></div>
+      <div class="row"><span class="axis">z</span><span class="num" id="accgZ">—</span></div>
+    </div>
+    <div class="card">
+      <h2>角速度 <span class="muted">°/s</span></h2>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-1)"></i>α（绕 z）</span><span class="num" id="rotA">—</span></div>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-2)"></i>β（绕 x）</span><span class="num" id="rotB">—</span></div>
+      <div class="row"><span class="axis"><i class="dot" style="background: var(--series-3)"></i>γ（绕 y）</span><span class="num" id="rotG">—</span></div>
+    </div>
+    <div class="card">
+      <h2>姿态角（deviceorientation） <span class="muted">°</span></h2>
+      <div class="row"><span class="axis">α</span><span class="num" id="oriA">—</span></div>
+      <div class="row"><span class="axis">β</span><span class="num" id="oriB">—</span></div>
+      <div class="row"><span class="axis">γ</span><span class="num" id="oriG">—</span></div>
+    </div>
+  </section>
+
+  <section class="charts">
+    <figure class="chart-card">
+      <div class="chart-head">
+        <span class="chart-title">加速度（含重力） <span class="muted">m/s²</span></span>
+        <span class="legend">
+          <span class="legend-item"><i class="key" style="background: var(--series-1)"></i>x</span>
+          <span class="legend-item"><i class="key" style="background: var(--series-2)"></i>y</span>
+          <span class="legend-item"><i class="key" style="background: var(--series-3)"></i>z</span>
+        </span>
+      </div>
+      <canvas class="chart" id="accChart" aria-label="加速度三分量实时波形"></canvas>
+    </figure>
+    <figure class="chart-card">
+      <div class="chart-head">
+        <span class="chart-title">角速度 <span class="muted">°/s</span></span>
+        <span class="legend">
+          <span class="legend-item"><i class="key" style="background: var(--series-1)"></i>α（绕 z）</span>
+          <span class="legend-item"><i class="key" style="background: var(--series-2)"></i>β（绕 x）</span>
+          <span class="legend-item"><i class="key" style="background: var(--series-3)"></i>γ（绕 y）</span>
+        </span>
+      </div>
+      <canvas class="chart" id="gyroChart" aria-label="角速度三分量实时波形"></canvas>
+    </figure>
+  </section>
+
+  <footer>数据协议：docs/hardware/protocol.md v0.1 · 波形窗口 8 秒 · 将鼠标移到图上可查看该时刻数值</footer>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var WINDOW_MS = 8000;            // 波形窗口长度
+  var SERIES_COUNT = 3;
+  var $ = function (id) { return document.getElementById(id); };
+  var css = function (name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  };
+
+  function fmt(v, digits) {
+    if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+    return v.toFixed(digits === undefined ? 2 : digits);
+  }
+
+  // 把 y 轴量程取整到 1 / 2 / 5 × 10^k 的整数倍，刻度保持干净数字
+  function niceRange(maxAbs) {
+    if (!(maxAbs > 0)) return { range: 1, step: 0.5 };
+    var rawStep = maxAbs / 2.5;
+    var pow = Math.pow(10, Math.floor(Math.log10(rawStep)));
+    var candidates = [1, 2, 5, 10];
+    var step = 10 * pow;
+    for (var i = 0; i < candidates.length; i++) {
+      if (candidates[i] * pow >= rawStep) { step = candidates[i] * pow; break; }
+    }
+    var range = Math.ceil(maxAbs / step) * step;
+    return { range: range, step: step };
+  }
+
+  function formatTick(v, step) {
+    if (step >= 1) return String(Math.round(v));
+    if (step >= 0.1) return v.toFixed(1);
+    return v.toFixed(2);
+  }
+
+  // ------------------------------------------------------------------ 图表
+  // 实时滚动折线图：时间窗口固定为最近 WINDOW_MS 毫秒；三条曲线对应三个分量。
+  function TimeSeriesChart(canvas, opts) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d');
+    this.labels = opts.labels;            // ['x','y','z'] 或 ['α','β','γ']
+    this.unit = opts.unit;
+    this.defaultRange = opts.defaultRange;
+    this.data = [];                        // [{ t: ms, v: [a, b, c] }]
+    this.mouseX = null;
+    this._lastDraw = 0;
+
+    var self = this;
+    canvas.addEventListener('mousemove', function (e) {
+      var rect = canvas.getBoundingClientRect();
+      self.mouseX = e.clientX - rect.left;
+    });
+    canvas.addEventListener('mouseleave', function () { self.mouseX = null; });
+  }
+
+  TimeSeriesChart.prototype.push = function (t, values) {
+    this.data.push({ t: t, v: values });
+    var cutoff = t - WINDOW_MS - 2000;
+    while (this.data.length && this.data[0].t < cutoff) this.data.shift();
+  };
+
+  TimeSeriesChart.prototype.draw = function (ts) {
+    if (ts - this._lastDraw < 30) return;   // 约 30 fps，够用且省电
+    this._lastDraw = ts;
+    this._render(Date.now());
+  };
+
+  TimeSeriesChart.prototype._render = function (now) {
+    var canvas = this.canvas, ctx = this.ctx;
+    var dpr = window.devicePixelRatio || 1;
+    var W = canvas.clientWidth, H = canvas.clientHeight;
+    if (!W || !H) return;
+    if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    var colors = {
+      surface: css('--surface'),
+      text: css('--text'),
+      text2: css('--text-2'),
+      grid: css('--grid'),
+      axis: css('--axis'),
+      series: [css('--series-1'), css('--series-2'), css('--series-3')]
+    };
+
+    var padL = 46, padR = 12, padT = 12, padB = 24;
+    var plotW = Math.max(10, W - padL - padR);
+    var plotH = Math.max(10, H - padT - padB);
+    var t0 = now - WINDOW_MS;
+
+    // y 轴量程：随窗口内数据自动缩放
+    var maxAbs = 0;
+    var hasValue = false;
+    for (var i = 0; i < this.data.length; i++) {
+      var p = this.data[i];
+      if (p.t < t0) continue;
+      for (var s = 0; s < SERIES_COUNT; s++) {
+        var val = p.v[s];
+        if (val !== null && Number.isFinite(val)) {
+          hasValue = true;
+          maxAbs = Math.max(maxAbs, Math.abs(val));
+        }
+      }
+    }
+    var nr = niceRange(Math.max(maxAbs * 1.15, this.defaultRange));
+    var range = nr.range, step = nr.step;
+    var yOf = function (v) { return padT + plotH * (1 - (v + range) / (2 * range)); };
+    var xOf = function (t) { return padL + plotW * (1 - (now - t) / WINDOW_MS); };
+
+    // 网格 + y 轴刻度
+    ctx.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.lineWidth = 1;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    var tickCount = Math.round(range / step);
+    for (var k = -tickCount; k <= tickCount; k++) {
+      var tv = k * step;
+      var ty = yOf(tv);
+      ctx.strokeStyle = tv === 0 ? colors.axis : colors.grid;
+      ctx.beginPath();
+      ctx.moveTo(padL, ty);
+      ctx.lineTo(W - padR, ty);
+      ctx.stroke();
+      ctx.fillStyle = colors.text2;
+      ctx.fillText(formatTick(tv, step), padL - 6, ty);
+    }
+
+    // x 轴：相对时间刻度
+    ctx.fillStyle = colors.text2;
+    ctx.textBaseline = 'top';
+    for (var back = WINDOW_MS; back >= 0; back -= 2000) {
+      var tx = xOf(now - back);
+      ctx.textAlign = back === WINDOW_MS ? 'left' : back === 0 ? 'right' : 'center';
+      ctx.fillText(back === 0 ? '现在' : '-' + (back / 1000) + 's', tx, padT + plotH + 6);
+    }
+
+    // 三条曲线（2px、圆角端点）
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL, padT, plotW, plotH);
+    ctx.clip();
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (s = 0; s < SERIES_COUNT; s++) {
+      ctx.strokeStyle = colors.series[s];
+      ctx.beginPath();
+      var started = false;
+      for (i = 0; i < this.data.length; i++) {
+        var pt = this.data[i];
+        if (pt.t < t0) continue;
+        var v = pt.v[s];
+        if (v === null || !Number.isFinite(v)) { started = false; continue; }
+        var px = xOf(pt.t), py = yOf(v);
+        if (started) ctx.lineTo(px, py);
+        else { ctx.moveTo(px, py); started = true; }
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // 空状态：窗口内没有任何有效数值（含“全为 null”的情况）时显示提示
+    if (!hasValue) {
+      ctx.fillStyle = colors.text2;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '13px system-ui, -apple-system, "Segoe UI", sans-serif';
+      ctx.fillText('等待数据…', padL + plotW / 2, padT + plotH / 2);
+      return;
+    }
+
+    // 悬停：十字线 + 该时刻数值
+    if (this.mouseX !== null && this.mouseX >= padL && this.mouseX <= W - padR) {
+      var targetT = now - WINDOW_MS * (1 - (this.mouseX - padL) / plotW);
+      var nearest = null, best = Infinity;
+      for (i = 0; i < this.data.length; i++) {
+        var q = this.data[i];
+        if (q.t < t0) continue;
+        var d = Math.abs(q.t - targetT);
+        if (d < best) { best = d; nearest = q; }
+      }
+      if (nearest) this._drawHover(ctx, nearest, xOf, yOf, padL, padT, plotW, plotH, W, colors, now);
+    }
+  };
+
+  TimeSeriesChart.prototype._drawHover = function (ctx, p, xOf, yOf, padL, padT, plotW, plotH, W, colors, now) {
+    var x = xOf(p.t);
+    ctx.strokeStyle = colors.axis;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, padT);
+    ctx.lineTo(x, padT + plotH);
+    ctx.stroke();
+
+    // 每条曲线上的圆点（2px 表面色描边，压线时也看得清）
+    for (var s = 0; s < SERIES_COUNT; s++) {
+      var v = p.v[s];
+      if (v === null || !Number.isFinite(v)) continue;
+      ctx.beginPath();
+      ctx.arc(x, yOf(v), 4, 0, Math.PI * 2);
+      ctx.fillStyle = colors.series[s];
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = colors.surface;
+      ctx.stroke();
+    }
+
+    // 提示框
+    var rows = this.labels.map(function (label, idx) {
+      return { color: colors.series[idx], text: label + '  ' + fmt(p.v[idx]) + ' ' + this.unit };
+    }, this);
+    var header = 't = ' + ((p.t - now) / 1000).toFixed(1) + ' s';
+
+    ctx.font = '11px system-ui, -apple-system, "Segoe UI", sans-serif';
+    var width = ctx.measureText(header).width;
+    for (var i = 0; i < rows.length; i++) width = Math.max(width, ctx.measureText(rows[i].text).width + 14);
+    var boxW = Math.ceil(width) + 20;
+    var boxH = 22 + rows.length * 16 + 8;
+    var bx = x + 12;
+    if (bx + boxW > W - 4) bx = x - boxW - 12;
+    if (bx < padL) bx = padL;
+    var by = padT + 6;
+
+    ctx.fillStyle = colors.surface;
+    ctx.globalAlpha = 0.96;
+    ctx.fillRect(bx, by, boxW, boxH);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = colors.axis;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(bx + 0.5, by + 0.5, boxW - 1, boxH - 1);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = colors.text2;
+    ctx.fillText(header, bx + 10, by + 6);
+    for (i = 0; i < rows.length; i++) {
+      var ry = by + 22 + i * 16;
+      ctx.beginPath();
+      ctx.arc(bx + 14, ry + 5, 3, 0, Math.PI * 2);
+      ctx.fillStyle = rows[i].color;
+      ctx.fill();
+      ctx.fillStyle = colors.text;
+      ctx.fillText(rows[i].text, bx + 22, ry);
+    }
+  };
+
+  // ------------------------------------------------------------------ 状态
+  var state = {
+    wsConnected: false,
+    controllerConnected: false,
+    device: null,
+    lastMotion: null,
+    lastOrient: null,
+    lastStats: null,
+    lastMotionAt: 0,
+    motionInSecond: 0,
+    arrivalRate: 0,
+    tilt: null
+  };
+
+  var accChart = new TimeSeriesChart($('accChart'), { labels: ['x', 'y', 'z'], unit: 'm/s²', defaultRange: 10 });
+  var gyroChart = new TimeSeriesChart($('gyroChart'), { labels: ['α', 'β', 'γ'], unit: '°/s', defaultRange: 50 });
+
+  function updateTilt(acc) {
+    var x = acc.x, y = acc.y, z = acc.z;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return;
+    var mag = Math.sqrt(x * x + y * y + z * z);
+    if (mag < 1e-6) return;
+    // 设备 z 轴与竖直方向的夹角；取 |a_z| 与符号约定无关
+    var theta = Math.acos(Math.min(1, Math.abs(z) / mag)) * 180 / Math.PI;
+    state.tilt = state.tilt === null ? theta : state.tilt * 0.8 + theta * 0.2;
+  }
+
+  function handleMessage(msg) {
+    switch (msg.type) {
+      case 'status': {
+        var c = msg.controller || {};
+        state.controllerConnected = !!c.connected;
+        state.device = c.device || null;
+        break;
+      }
+      case 'motion': {
+        var now = Date.now();
+        state.lastMotion = msg;
+        state.lastMotionAt = now;
+        state.motionInSecond++;
+        if (msg.acc) {
+          accChart.push(now, [msg.acc.x, msg.acc.y, msg.acc.z]);
+          updateTilt(msg.acc);
+        }
+        if (msg.rot) {
+          gyroChart.push(now, [msg.rot.alpha, msg.rot.beta, msg.rot.gamma]);
+        }
+        break;
+      }
+      case 'orient':
+        state.lastOrient = msg;
+        break;
+      case 'stats':
+        state.lastStats = msg;
+        break;
+    }
+  }
+
+  // ------------------------------------------------------------------ DOM
+  function updateDom() {
+    var pill = $('statusPill');
+    var pillText = $('statusPillText');
+    var fresh = Date.now() - state.lastMotionAt < 2000;
+    var cls = 'pill ', text;
+    if (!state.wsConnected) { cls += 'muted'; text = '正在连接接收端…'; }
+    else if (state.controllerConnected && fresh) { cls += 'good'; text = '已连接 · ' + (state.device || '控制器'); }
+    else if (state.controllerConnected) { cls += 'warning'; text = '已连接 · 等待数据…'; }
+    else { cls += 'muted'; text = '等待手机连接…'; }
+    pill.className = cls;
+    pillText.textContent = text;
+
+    $('deviceName').textContent = state.controllerConnected ? (state.device || '未知设备') : '未连接';
+    $('rateVal').textContent = String(state.arrivalRate);
+    $('rttVal').textContent = state.lastStats && state.lastStats.rtt !== null && state.lastStats.rtt !== undefined
+      ? fmt(state.lastStats.rtt, 1) : '—';
+    $('tiltVal').textContent = state.tilt === null ? '—' : state.tilt.toFixed(1);
+
+    var m = state.lastMotion;
+    var acc = m && m.acc ? m.acc : {};
+    var accg = m && m.accg ? m.accg : {};
+    var rot = m && m.rot ? m.rot : {};
+    $('accX').textContent = fmt(acc.x);
+    $('accY').textContent = fmt(acc.y);
+    $('accZ').textContent = fmt(acc.z);
+    $('accgX').textContent = fmt(accg.x);
+    $('accgY').textContent = fmt(accg.y);
+    $('accgZ').textContent = fmt(accg.z);
+    $('rotA').textContent = fmt(rot.alpha);
+    $('rotB').textContent = fmt(rot.beta);
+    $('rotG').textContent = fmt(rot.gamma);
+
+    var o = state.lastOrient || {};
+    $('oriA').textContent = fmt(o.alpha);
+    $('oriB').textContent = fmt(o.beta);
+    $('oriG').textContent = fmt(o.gamma);
+  }
+
+  // ------------------------------------------------------------------ 连接
+  function connectMonitor() {
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var ws = new WebSocket(proto + location.host + '/ws?role=monitor');
+    ws.onopen = function () { state.wsConnected = true; };
+    ws.onmessage = function (ev) {
+      try { handleMessage(JSON.parse(ev.data)); } catch (err) { /* 忽略非法消息 */ }
+    };
+    ws.onclose = function () {
+      state.wsConnected = false;
+      state.controllerConnected = false;
+      setTimeout(connectMonitor, 1500);
+    };
+    ws.onerror = function () { try { ws.close(); } catch (err) { /* 忽略 */ } };
+  }
+
+  function syncPhoneLink() {
+    $('openPhoneLink').href = $('phoneUrl').value || '/phone';
+  }
+
+  async function initInfo() {
+    var fallback = location.origin + '/phone';
+    var urls = [];
+    try {
+      var res = await fetch('/api/info');
+      var info = await res.json();
+      urls = (info.urls && info.urls.phone) || [];
+    } catch (err) { /* 用 fallback */ }
+
+    // 通过非本机地址访问监视页（局域网 IP 或 cloudflared 等隧道域名）时，优先用当前页面的 origin
+    var isLoopback = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]';
+    if (!isLoopback) urls.unshift(location.origin + '/phone');
+    if (!urls.length) urls.push(fallback);
+    urls = urls.filter(function (u, i) { return urls.indexOf(u) === i; });
+
+    var sel = $('phoneUrl');
+    sel.innerHTML = '';
+    urls.forEach(function (u) {
+      var opt = document.createElement('option');
+      opt.value = u;
+      opt.textContent = u;
+      sel.appendChild(opt);
+    });
+    sel.addEventListener('change', syncPhoneLink);
+    syncPhoneLink();
+  }
+
+  $('copyBtn').addEventListener('click', async function () {
+    var text = $('phoneUrl').value;
+    try {
+      await navigator.clipboard.writeText(text);
+      $('copyBtn').textContent = '已复制';
+    } catch (err) {
+      $('copyBtn').textContent = '复制失败';
+    }
+    setTimeout(function () { $('copyBtn').textContent = '复制'; }, 1500);
+  });
+
+  function loop(ts) {
+    accChart.draw(ts);
+    gyroChart.draw(ts);
+    requestAnimationFrame(loop);
+  }
+
+  // ------------------------------------------------------------------ 启动
+  initInfo();
+  connectMonitor();
+  setInterval(updateDom, 100);
+  setInterval(function () {
+    state.arrivalRate = state.motionInSecond;
+    state.motionInSecond = 0;
+  }, 1000);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
