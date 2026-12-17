@@ -30,7 +30,6 @@ spring:
       add-mappings: true
 
 fishing:
-  room-capacity: ${FISHING_ROOM_CAPACITY:12}
   tick-ms: 50
   bite-min-ms: 1200
   bite-max-ms: 2800
@@ -45,14 +44,10 @@ fishing:
   starter-coins: 60
   token-ttl-hours: 168
   playtime-flush-ms: 10000
-  tide-threshold: 50
-  tide-duration-ms: 30000
-  tide-rare-bonus: 0.6
-  leaderboard-size: 10
-  chat-max-length: 120
-  chat-history: 30
-  feed-history: 20
-  chat-min-interval-ms: 700
+  cast-min-power-permille: 120
+  cast-rare-bonus-max: 0.80
+  cast-min-distance-meters: 5.0
+  cast-max-distance-meters: 18.0
 
 logging:
   level:

@@ -2,18 +2,17 @@ package com.tideharbor.fishing.repo;
 
 import java.sql.PreparedStatement;
 import java.sql.Statement;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
 import com.tideharbor.fishing.GameRuleException;
 import com.tideharbor.fishing.domain.Catalog;
-import com.tideharbor.fishing.domain.EquipmentSlot;
 import com.tideharbor.fishing.domain.HookedFish;
 import com.tideharbor.fishing.domain.ItemDef;
+import com.tideharbor.fishing.domain.SpotDef;
+import com.tideharbor.fishing.dto.AnglerDirectoryDto;
+import com.tideharbor.fishing.dto.AnglerSummaryDto;
 import com.tideharbor.fishing.dto.CatchSettlement;
-import com.tideharbor.fishing.dto.LeaderboardDto;
-import com.tideharbor.fishing.dto.LeaderboardEntryDto;
 import com.tideharbor.fishing.dto.PlayerDto;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -224,7 +223,7 @@ public class GameRepository {
     }
 
     // ---------------------------------------------------------------------
-    // Catch reward and leaderboards
+    // Catch reward and asynchronous angler directory
     // ---------------------------------------------------------------------
 
     @Transactional
@@ -257,45 +256,47 @@ public class GameRepository {
         return new CatchSettlement(updated.toDto(), personalBest);
     }
 
-    public LeaderboardDto leaderboard(int limit) {
+    /**
+     * Returns a snapshot of every angler's public fishing progress. This is deliberately
+     * a pull-based REST directory rather than a live room/presence feed: players can
+     * see other anglers' names, time and progress, while the game itself is single-player.
+     */
+    public AnglerDirectoryDto anglerDirectory(int limit) {
+        Integer total = jdbc.queryForObject("SELECT COUNT(*) FROM users", Integer.class);
         int safeLimit = Math.max(1, Math.min(limit, 100));
-        List<LeaderboardEntryDto> catches = ranked("""
-                SELECT id, username, total_catches, biggest_weight_g, play_time_seconds
-                FROM users
-                WHERE total_catches > 0
-                ORDER BY total_catches DESC, biggest_weight_g DESC, id ASC
+        List<AnglerSummaryDto> anglers = jdbc.query("""
+                SELECT u.id, u.username, u.play_time_seconds, u.total_catches, u.biggest_weight_g,
+                       COALESCE(e.rod_item_id, '') AS rod_item_id,
+                       COALESCE(e.line_item_id, '') AS line_item_id,
+                       COALESCE(e.bait_item_id, '') AS bait_item_id,
+                       (SELECT COUNT(DISTINCT c.fish_id) FROM catches c WHERE c.user_id = u.id) AS discovered_fish
+                FROM users u
+                LEFT JOIN user_equipment e ON e.user_id = u.id
+                ORDER BY u.total_catches DESC, u.biggest_weight_g DESC, u.play_time_seconds DESC, u.id ASC
                 LIMIT ?
-                """, safeLimit);
-        List<LeaderboardEntryDto> biggest = ranked("""
-                SELECT id, username, total_catches, biggest_weight_g, play_time_seconds
-                FROM users
-                WHERE total_catches > 0
-                ORDER BY biggest_weight_g DESC, total_catches DESC, id ASC
-                LIMIT ?
-                """, safeLimit);
-        List<LeaderboardEntryDto> playTime = ranked("""
-                SELECT id, username, total_catches, biggest_weight_g, play_time_seconds
-                FROM users
-                WHERE play_time_seconds > 0
-                ORDER BY play_time_seconds DESC, total_catches DESC, id ASC
-                LIMIT ?
-                """, safeLimit);
-        return new LeaderboardDto(catches, biggest, playTime);
-    }
-
-    private List<LeaderboardEntryDto> ranked(String sql, int limit) {
-        List<LeaderboardEntryDto> rows = jdbc.query(sql,
-                (rs, rowNum) -> new LeaderboardEntryDto(
-                        0, rs.getLong("id"), rs.getString("username"), rs.getInt("total_catches"),
-                        rs.getInt("biggest_weight_g"), rs.getLong("play_time_seconds")),
-                limit);
-        List<LeaderboardEntryDto> ranked = new ArrayList<>(rows.size());
-        for (int i = 0; i < rows.size(); i++) {
-            LeaderboardEntryDto row = rows.get(i);
-            ranked.add(new LeaderboardEntryDto(i + 1, row.userId(), row.username(), row.totalCatches(),
-                    row.biggestWeightG(), row.playTimeSeconds()));
-        }
-        return List.copyOf(ranked);
+                """, (rs, rowNum) -> {
+            int totalCatches = rs.getInt("total_catches");
+            int unlockedSpots = 0;
+            for (SpotDef spot : Catalog.spots()) {
+                if (totalCatches >= spot.minCatches()) {
+                    unlockedSpots += 1;
+                }
+            }
+            return new AnglerSummaryDto(
+                    rs.getLong("id"),
+                    rs.getString("username"),
+                    1 + totalCatches / 5,
+                    rs.getLong("play_time_seconds"),
+                    totalCatches,
+                    rs.getInt("biggest_weight_g"),
+                    rs.getInt("discovered_fish"),
+                    unlockedSpots,
+                    rs.getString("rod_item_id"),
+                    rs.getString("line_item_id"),
+                    rs.getString("bait_item_id")
+            );
+        }, safeLimit);
+        return new AnglerDirectoryDto(total == null ? 0 : total, List.copyOf(anglers));
     }
 
     // ---------------------------------------------------------------------

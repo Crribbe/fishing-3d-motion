@@ -6,7 +6,10 @@ public record CatalogData(
         List<SpotDef> spots,
         List<ItemDef> items,
         List<RarityInfo> rarities,
-        long strikeWindowBaseMs
+        long strikeWindowBaseMs,
+        int castMinPowerPermille,
+        double castRareBonusMax,
+        double castMinDistanceMeters,
+        double castMaxDistanceMeters
 ) {
 }
-

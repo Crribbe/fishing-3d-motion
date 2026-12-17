@@ -4,12 +4,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
  * Tunable server-authoritative game rules. Production values live in application.yml;
- * tests override them with a fast profile.
+ * tests override them with a fast profile. V0.2 is a single-player first-person game:
+ * there are no rooms, chat or shared tide settings here any more.
  */
 @ConfigurationProperties(prefix = "fishing")
 public class FishingProperties {
 
-    private int roomCapacity = 12;
     private long tickMs = 50;
     private long biteMinMs = 1200;
     private long biteMaxMs = 2800;
@@ -24,22 +24,20 @@ public class FishingProperties {
     private int starterCoins = 60;
     private long tokenTtlHours = 168;
     private long playtimeFlushMs = 10000;
-    private int tideThreshold = 50;
-    private long tideDurationMs = 30000;
-    private double tideRareBonus = 0.6;
-    private int leaderboardSize = 10;
-    private int chatMaxLength = 120;
-    private int chatHistory = 30;
-    private int feedHistory = 20;
-    private long chatMinIntervalMs = 700;
 
-    public int getRoomCapacity() {
-        return roomCapacity;
-    }
+    /**
+     * A swing shorter than this fraction of the browser's full gesture cannot cast.
+     * The browser sends the gesture as per-mille (0..1000) so integer validation and
+     * deterministic tests are straightforward.
+     */
+    private int castMinPowerPermille = 120;
 
-    public void setRoomCapacity(int roomCapacity) {
-        this.roomCapacity = roomCapacity;
-    }
+    /** Extra rarity weighting granted by a full-amplitude cast (0..1 contributes linearly). */
+    private double castRareBonusMax = 0.80;
+
+    /** Client-side cast landing distance range, echoed in the catalog for previews. */
+    private double castMinDistanceMeters = 5.0;
+    private double castMaxDistanceMeters = 18.0;
 
     public long getTickMs() {
         return tickMs;
@@ -153,67 +151,35 @@ public class FishingProperties {
         this.playtimeFlushMs = playtimeFlushMs;
     }
 
-    public int getTideThreshold() {
-        return tideThreshold;
+    public int getCastMinPowerPermille() {
+        return castMinPowerPermille;
     }
 
-    public void setTideThreshold(int tideThreshold) {
-        this.tideThreshold = tideThreshold;
+    public void setCastMinPowerPermille(int castMinPowerPermille) {
+        this.castMinPowerPermille = castMinPowerPermille;
     }
 
-    public long getTideDurationMs() {
-        return tideDurationMs;
+    public double getCastRareBonusMax() {
+        return castRareBonusMax;
     }
 
-    public void setTideDurationMs(long tideDurationMs) {
-        this.tideDurationMs = tideDurationMs;
+    public void setCastRareBonusMax(double castRareBonusMax) {
+        this.castRareBonusMax = castRareBonusMax;
     }
 
-    public double getTideRareBonus() {
-        return tideRareBonus;
+    public double getCastMinDistanceMeters() {
+        return castMinDistanceMeters;
     }
 
-    public void setTideRareBonus(double tideRareBonus) {
-        this.tideRareBonus = tideRareBonus;
+    public void setCastMinDistanceMeters(double castMinDistanceMeters) {
+        this.castMinDistanceMeters = castMinDistanceMeters;
     }
 
-    public int getLeaderboardSize() {
-        return leaderboardSize;
+    public double getCastMaxDistanceMeters() {
+        return castMaxDistanceMeters;
     }
 
-    public void setLeaderboardSize(int leaderboardSize) {
-        this.leaderboardSize = leaderboardSize;
-    }
-
-    public int getChatMaxLength() {
-        return chatMaxLength;
-    }
-
-    public void setChatMaxLength(int chatMaxLength) {
-        this.chatMaxLength = chatMaxLength;
-    }
-
-    public int getChatHistory() {
-        return chatHistory;
-    }
-
-    public void setChatHistory(int chatHistory) {
-        this.chatHistory = chatHistory;
-    }
-
-    public int getFeedHistory() {
-        return feedHistory;
-    }
-
-    public void setFeedHistory(int feedHistory) {
-        this.feedHistory = feedHistory;
-    }
-
-    public long getChatMinIntervalMs() {
-        return chatMinIntervalMs;
-    }
-
-    public void setChatMinIntervalMs(long chatMinIntervalMs) {
-        this.chatMinIntervalMs = chatMinIntervalMs;
+    public void setCastMaxDistanceMeters(double castMaxDistanceMeters) {
+        this.castMaxDistanceMeters = castMaxDistanceMeters;
     }
 }

@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import com.tideharbor.fishing.config.FishingProperties;
+
 /**
  * Static, server-owned game content. Clients receive a read-only copy for rendering;
  * they never submit any of these values as part of a reward decision.
@@ -171,12 +173,20 @@ public final class Catalog {
         return LoadoutStats.of(rod, line, bait);
     }
 
-    public static CatalogData data(long strikeWindowBaseMs) {
+    public static CatalogData data(FishingProperties properties) {
         List<RarityInfo> rarities = new ArrayList<>();
         for (Rarity rarity : Rarity.values()) {
             rarities.add(RarityInfo.from(rarity));
         }
-        return new CatalogData(SPOTS, ITEMS, List.copyOf(rarities), strikeWindowBaseMs);
+        return new CatalogData(
+                SPOTS,
+                ITEMS,
+                List.copyOf(rarities),
+                properties.getStrikeWindowBaseMs(),
+                properties.getCastMinPowerPermille(),
+                properties.getCastRareBonusMax(),
+                properties.getCastMinDistanceMeters(),
+                properties.getCastMaxDistanceMeters()
+        );
     }
 }
-
