@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#071f2a" />
+    <meta name="description" content="潮汐渔港：一款可在浏览器中与好友实时同钓的 3D 休闲钓鱼游戏。" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>潮汐渔港 · Tide Harbor</title>
+  </head>
+  <body>
+    <div id="scene-fallback" aria-hidden="true">
+      <div class="fallback-sun"></div>
+      <div class="fallback-island"></div>
+      <div class="fallback-water"></div>
+    </div>
+    <div id="scene-root" aria-hidden="true"></div>
+
+    <div id="app">
+      <section id="auth-screen" class="auth-screen">
+        <div class="auth-vignette" aria-hidden="true"></div>
+        <div class="auth-content">
+          <div class="auth-hero">
+            <div class="eyebrow eyebrow-light">
+              <span class="eyebrow-dot"></span>
+              3D 多人休闲钓鱼 · 无需下载
+            </div>
+            <div class="brand-lockup" aria-label="潮汐渔港 Tide Harbor">
+              <h1 class="brand-title">
+                <span class="brand-word">潮汐</span>
+                <span class="brand-word brand-word-soft">渔港</span>
+              </h1>
+              <div class="brand-side">
+                <span class="brand-rule"></span>
+                <span class="brand-en">TIDE<br />HARBOR</span>
+              </div>
+            </div>
+            <p class="hero-copy">把清晨的第一竿，<br />抛进有风、有浪、也有渔友的海。</p>
+            <div class="feature-chips" aria-label="游戏特色">
+              <span class="feature-chip"><span class="icon" data-icon="compass"></span>3 片海域</span>
+              <span class="feature-chip"><span class="icon" data-icon="users"></span>实时同钓</span>
+              <span class="feature-chip"><span class="icon" data-icon="waves"></span>共享鱼潮</span>
+              <span class="feature-chip"><span class="icon" data-icon="shield"></span>永久装备</span>
+            </div>
+            <p class="hero-note">
+              <span class="hero-note-line"></span>
+              不必赶路。听一会儿海，等一条鱼。
+            </p>
+          </div>
+
+          <div class="auth-card glass-dark">
+            <div class="auth-card-head">
+              <div>
+                <span class="mini-label">WELCOME ABOARD</span>
+                <h2 id="auth-title">回到渔港</h2>
+              </div>
+              <div class="auth-mark" aria-hidden="true">
+                <span class="icon" data-icon="anchor"></span>
+              </div>
+            </div>
+
+            <div class="auth-tabs" role="tablist" aria-label="账号操作">
+              <button class="auth-tab is-active" id="tab-login" type="button" role="tab" aria-selected="true" data-auth-mode="login">登录</button>
+              <button class="auth-tab" id="tab-register" type="button" role="tab" aria-selected="false" data-auth-mode="register">创建账号</button>
+            </div>
+
+            <form id="auth-form" class="auth-form" novalidate>
+              <label class="field">
+                <span class="field-label">渔夫名</span>
+                <span class="field-control">
+                  <span class="icon field-icon" data-icon="users"></span>
+                  <input id="auth-username" name="username" type="text" placeholder="3–16 位中英文、数字或下划线" maxlength="16" autocomplete="username" spellcheck="false" required />
+                </span>
+              </label>
+              <label class="field">
+                <span class="field-label">密码</span>
+                <span class="field-control">
+                  <span class="icon field-icon" data-icon="lock"></span>
+                  <input id="auth-password" name="password" type="password" placeholder="至少 8 位字符" maxlength="64" autocomplete="current-password" required />
+                </span>
+              </label>
+              <p id="auth-hint" class="auth-hint">还没有账号？切换到「创建账号」，几秒就能启程。</p>
+              <p id="auth-error" class="form-error" role="alert"></p>
+              <button id="auth-submit" class="btn btn-primary auth-submit" type="submit">
+                <span id="auth-submit-label">登录，去海边</span>
+                <span class="icon" data-icon="arrowRight"></span>
+              </button>
+            </form>
+            <p class="auth-security">
+              <span class="icon" data-icon="shield"></span>
+              密码经过加密保存 · 装备、金币与垂钓时长会记入你的渔港档案
+            </p>
+          </div>
+        </div>
+        <div class="auth-footer">
+          <span>TIDE HARBOR · EST. 2026</span>
+          <span class="auth-footer-center">SCENE 01 / DAWN PIER</span>
+          <span>单人垂钓，也能同海相遇</span>
+        </div>
+      </section>
+
+      <div id="game-shell" class="game-shell is-hidden">
+        <header class="topbar glass-dark" aria-label="玩家信息与快捷入口">
+          <div class="topbar-brand">
+            <span class="brand-seal" aria-hidden="true"><span class="icon" data-icon="anchor"></span></span>
+            <div>
+              <strong>潮汐渔港</strong>
+              <small>TIDE HARBOR</small>
+            </div>
+          </div>
+          <div class="topbar-stats">
+            <div class="stat-pill" title="金币">
+              <span class="stat-icon stat-icon-gold"><span class="icon" data-icon="coin"></span></span>
+              <div><small>金币</small><strong id="stat-coins">0</strong></div>
+            </div>
+            <div class="stat-pill" title="游戏用时">
+              <span class="stat-icon stat-icon-mint"><span class="icon" data-icon="clock"></span></span>
+              <div><small>游戏用时</small><strong id="stat-time">00:00:00</strong></div>
+            </div>
+            <div class="stat-pill stat-pill-extra" title="累计渔获">
+              <span class="stat-icon stat-icon-blue"><span class="icon" data-icon="fish"></span></span>
+              <div><small>累计渔获</small><strong id="stat-catches">0</strong></div>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <button id="btn-shop" class="btn btn-topbar" type="button" data-action="open-shop" aria-label="渔具工坊" title="渔具工坊">
+              <span class="icon" data-icon="shop"></span><span class="btn-label">渔具工坊</span>
+            </button>
+            <button id="btn-leaderboard" class="btn btn-topbar" type="button" data-action="open-leaderboard" aria-label="风云榜" title="风云榜">
+              <span class="icon" data-icon="trophy"></span><span class="btn-label">风云榜</span>
+            </button>
+            <span class="topbar-divider" aria-hidden="true"></span>
+            <div class="player-chip" title="当前登录的渔夫">
+              <span class="player-dot"></span>
+              <span id="topbar-username">渔夫</span>
+            </div>
+            <button id="btn-logout" class="btn btn-icon btn-topbar-logout" type="button" aria-label="退出登录" title="退出登录">
+              <span class="icon" data-icon="logout"></span>
+            </button>
+          </div>
+        </header>
+
+        <main id="lobby-view" class="view lobby-view is-hidden">
+          <div class="lobby-layout">
+            <section class="lobby-main" aria-labelledby="lobby-title">
+              <div class="eyebrow eyebrow-light"><span class="eyebrow-dot"></span>CHOOSE YOUR WATER</div>
+              <h2 id="lobby-title" class="lobby-title">今天，想在哪片海下竿？</h2>
+              <p id="lobby-welcome" class="lobby-welcome"></p>
+              <div id="spot-cards" class="spot-grid"></div>
+              <div class="lobby-tip">
+                <span class="lobby-tip-mark">TIP</span>
+                <p>同场渔友的每一次成功收线都会为房间积攒潮汐能量；能量满格后，全房进入限时「黄金鱼潮」。</p>
+              </div>
+            </section>
+            <aside id="lobby-aside" class="lobby-aside" aria-label="渔港大厅侧栏"></aside>
+          </div>
+        </main>
+
+        <section id="room-view" class="view room-view is-hidden" aria-label="钓场">
+          <div id="room-banner" class="room-banner glass-dark">
+            <button id="btn-leave-room" class="room-back" type="button" data-action="leave-room">
+              <span class="icon" data-icon="arrowLeft"></span>
+              <span>返回大厅</span>
+            </button>
+            <div class="room-title-wrap">
+              <span id="room-kicker" class="mini-label">DAWN PIER</span>
+              <h2 id="room-title">晨雾码头</h2>
+            </div>
+            <div id="room-meta" class="room-meta"></div>
+          </div>
+
+          <div id="tide-widget" class="tide-widget glass-dark" aria-live="polite"></div>
+
+          <button id="btn-sidebar" class="btn btn-sidebar-toggle glass-dark" type="button" data-action="sidebar-toggle" aria-label="打开同场渔友和聊天">
+            <span class="icon" data-icon="users"></span>
+            <span>渔友与聊天</span>
+            <span id="sidebar-unread-dot" class="unread-dot is-hidden"></span>
+          </button>
+
+          <aside id="room-sidebar" class="room-sidebar glass-dark" aria-label="同场渔友、动态和聊天">
+            <div class="sidebar-head">
+              <div>
+                <span class="mini-label">ROOM LIVE</span>
+                <h3>渔友与动态</h3>
+              </div>
+              <button id="btn-sidebar-close" class="icon-btn sidebar-close" type="button" data-action="sidebar-close" aria-label="关闭侧栏">
+                <span class="icon" data-icon="close"></span>
+              </button>
+            </div>
+            <div class="sidebar-tabs" role="tablist" aria-label="房间面板">
+              <button id="sidebar-tab-activity" class="sidebar-tab is-active" type="button" role="tab" aria-selected="true" data-action="sidebar-tab" data-tab="activity">同场动态</button>
+              <button id="sidebar-tab-chat" class="sidebar-tab" type="button" role="tab" aria-selected="false" data-action="sidebar-tab" data-tab="chat">渔友聊天 <span id="chat-unread-dot" class="unread-dot is-hidden"></span></button>
+            </div>
+            <div id="sidebar-body" class="sidebar-body"></div>
+          </aside>
+
+          <section id="fishing-hud" class="fishing-hud glass-dark" aria-label="钓鱼操作">
+            <div class="hud-copy">
+              <span id="hud-eyebrow" class="eyebrow eyebrow-gold">READY TO CAST</span>
+              <h3 id="hud-title">海面很安静，抛一竿吧</h3>
+              <p id="hud-desc">按空格或点击按钮抛竿。留意浮漂，咬钩后要立刻提竿。</p>
+            </div>
+            <div id="fight-panel" class="fight-panel is-hidden" aria-label="收线状态">
+              <div class="fight-head">
+                <span id="fight-fish-name">大鱼上钩了</span>
+                <span id="fight-fish-meta" class="fight-meta"></span>
+              </div>
+              <div class="meter-row">
+                <span class="meter-label"><span class="meter-dot meter-dot-progress"></span>渔获进度</span>
+                <div class="meter-track"><div id="progress-fill" class="meter-fill meter-fill-progress"></div></div>
+                <strong id="progress-value">0%</strong>
+              </div>
+              <div class="meter-row">
+                <span class="meter-label"><span class="meter-dot meter-dot-tension"></span>鱼线张力</span>
+                <div class="meter-track"><div id="tension-fill" class="meter-fill meter-fill-tension"></div></div>
+                <strong id="tension-value">0%</strong>
+              </div>
+            </div>
+            <div class="hud-action-row">
+              <button id="action-button" class="action-button" type="button" aria-describedby="hud-desc">
+                <span id="action-label">抛竿</span>
+                <span class="action-key">SPACE</span>
+              </button>
+              <span id="hud-hint" class="hud-hint">空格 / 点击</span>
+            </div>
+          </section>
+        </section>
+      </div>
+    </div>
+
+    <div id="modal-root"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite" aria-atomic="false"></div>
+    <div id="connection-overlay" class="connection-overlay is-hidden" role="status" aria-live="polite">
+      <div class="connection-card glass-dark">
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="connection-text">正在连接渔港…</p>
+      </div>
+    </div>
+    <noscript>潮汐渔港需要启用 JavaScript 才能运行。</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
