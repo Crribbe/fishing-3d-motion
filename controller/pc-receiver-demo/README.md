@@ -64,19 +64,26 @@ pip install -r requirements.txt
 ### 方案 A：mkcert（推荐，局域网直连）
 
 1. 安装 mkcert（Windows）：
+
    ```bash
    winget install FiloSottile.mkcert
    ```
+
    （macOS：`brew install mkcert nss`，装完重开终端）
+
 2. 生成本机 CA 并信任：
+
    ```bash
    mkcert -install
    ```
+
 3. 查看本机局域网 IP（`ipconfig`），生成证书：
+
    ```bash
    mkdir certs
    mkcert -cert-file certs/cert.pem -key-file certs/key.pem <PC的局域网IP> localhost 127.0.0.1
    ```
+
 4. 让手机信任这张 CA（只需做一次）：
    - **Android**：把 `mkcert -CAROOT` 目录下的 `rootCA.pem` 传到手机 → 设置 → 安全 → 加密与凭据 → 安装 CA 证书 → 用户凭据。
    - **iPhone**：把 `rootCA.pem` 传到手机（AirDrop / 邮件 / 文件 App）→ 设置 → 通用 → VPN 与设备管理 → 安装描述文件 → 设置 → 通用 → 关于本机 → 证书信任设置 → 打开 mkcert CA 的完全信任。
@@ -143,6 +150,8 @@ python simulate_controller.py --url "wss://127.0.0.1:8443/ws?role=phone" --insec
 | 手机页面提示「不是 HTTPS 安全上下文」 | 用了 `http://` 打开；改用 `https://` 地址并安装 mkcert CA（或走 cloudflared） |
 | 手机连不上 PC / 一直「连接中…」 | 手机与 PC 是否同一 Wi-Fi；Windows 防火墙放行 8443 端口；校园网 AP 隔离 → PC 开移动热点 |
 | 已连接但看不到传感器数据 | iOS 是否点「允许」；拒绝后到 设置 → Safari 浏览器 → 运动与方向访问 重新允许（或清除该网站数据后重开页面） |
+| iOS 点击「开始采集」不弹授权窗 | ① 必须用 **Safari** 打开（微信/QQ 内置浏览器不弹窗）；② 设置 → Safari 浏览器 → 隐私与安全性 → 运动与方向访问 打开；③ 无痕浏览模式可能不弹窗；④ 拒绝过一次后不再弹，按 ② 重新开启后刷新。手机页底部「诊断信息」会显示具体原因 |
+| 手机页显示「已授权」但监视页没有数据 | 展开手机页底部「诊断信息」看 devicemotion 事件数：为 0 时检查 设置 → 隐私与安全性 → 运动与健身，并换 Safari 打开；有事件但监视页没有 → 看 WebSocket 是否已连接、手机与 PC 是否同一网络 |
 | Android 提示证书错误 | 未安装 mkcert CA，或证书未包含 PC 当前 IP（IP 变化后要重新生成证书） |
 | 重启路由器后手机打不开 | PC 的局域网 IP 变了：用新 IP 重新执行 `mkcert ...` 生成证书并重启 server |
 | 监视页上的手机链接手机打不开 | 可能显示的是虚拟网卡地址：在监视页的手机链接下拉框里换成 `192.168.x.x` 那个地址 |

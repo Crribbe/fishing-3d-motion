@@ -72,6 +72,10 @@
   .row .num { color: var(--text); font-variant-numeric: tabular-nums; font-weight: 500; }
 
   footer { margin-top: 14px; font-size: 12px; line-height: 1.6; color: var(--text-2); }
+
+  details.card { margin-top: 8px; }
+  details.card summary { font-size: 13px; font-weight: 600; cursor: pointer; padding: 2px 0; }
+  details.card pre { margin: 8px 0 0; font: 11px/1.6 ui-monospace, Consolas, monospace; color: var(--text-2); white-space: pre-wrap; word-break: break-all; }
 </style>
 </head>
 <body>
@@ -117,8 +121,15 @@
     <div class="row"><span>γ</span><span class="num" id="oriG">—</span></div>
   </section>
 
+  <details class="card">
+    <summary>诊断信息（出现问题时可展开排查）</summary>
+    <pre id="diagText">加载中…</pre>
+  </details>
+
   <footer>
     提示：点击「开始采集并连接」后，iOS 会弹出「允许访问运动与方向」的授权弹窗，请点允许。
+    若没有弹窗：确认是用 <b>Safari</b> 打开（微信/QQ 内置浏览器不弹窗），并检查
+    设置 → Safari 浏览器 → 隐私与安全性 → 运动与方向访问 为开启。
     保持本页面在前台；页面已自动申请屏幕常亮。数据经 Wi-Fi WebSocket 实时发送到 PC。
   </footer>
 </div>
@@ -144,6 +155,11 @@
     lastOrient: null,
     lastMotionAt: 0,
     permState: '未请求',
+    permDetail: '',
+    motionEventCount: 0,
+    orientEventCount: 0,
+    lastMotionEventAt: 0,
+    lastOrientEventAt: 0,
     wakeLock: null,
     timers: [],
     onMotion: null,
@@ -176,6 +192,15 @@
     return 'Web';
   }
 
+  function isIOS() {
+    return detectDevice() === 'iPhone' || detectDevice() === 'iPad';
+  }
+
+  // 微信 / QQ / 微博 / 支付宝等内置浏览器：iOS 的传感器授权弹窗只在 Safari 里可靠
+  function isInAppBrowser() {
+    return /MicroMessenger|QQ\/|weibo|AlipayClient|Baidu/i.test(navigator.userAgent);
+  }
+
   function showMessage(text) {
     $('msg').textContent = text || '';
   }
@@ -194,6 +219,7 @@
   async function requestSensorPermission() {
     var motionReq = null;
     var orientReq = null;
+    state.permDetail = '';
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
       try { motionReq = DeviceMotionEvent.requestPermission(); } catch (err) { return false; }
     }
@@ -203,20 +229,30 @@
     if (motionReq) {
       try {
         var res = await motionReq;
+        state.permDetail = 'motion: ' + res;
         if (res !== 'granted') return false;
       } catch (err) {
+        state.permDetail = 'motion 请求异常: ' + ((err && err.name) || String(err));
         return false;
       }
     }
     if (orientReq) {
-      try { await orientReq; } catch (err) { /* 姿态角为可选数据源，失败不影响采集 */ }
+      try {
+        var ores = await orientReq;
+        state.permDetail += (state.permDetail ? ' · ' : '') + 'orient: ' + ores;
+      } catch (err) {
+        state.permDetail += (state.permDetail ? ' · ' : '') + 'orient 请求异常: ' + ((err && err.name) || String(err));
+      }
     }
+    if (!state.permDetail) state.permDetail = '（本浏览器无 requestPermission API，视为可用）';
     return true;
   }
 
   // ------------------------------------------------------------------ 传感器
   function handleMotion(e) {
     if (!state.running) return;
+    state.motionEventCount++;
+    state.lastMotionEventAt = Date.now();
     var rot = null;
     if (e.rotationRate) {
       rot = {
@@ -245,6 +281,8 @@
 
   function handleOrient(e) {
     if (!state.running) return;
+    state.orientEventCount++;
+    state.lastOrientEventAt = Date.now();
     var msg = {
       v: PROTOCOL_VERSION,
       type: 'orient',
@@ -386,15 +424,24 @@
       return;
     }
     showMessage('');
-    $('toggleBtn').disabled = true;
+    // 注意：先申请权限、后禁用按钮。iOS Safari 上若在调用 requestPermission()
+    // 之前禁用按钮，授权弹窗可能不出现。
     var granted = await requestSensorPermission();
-    $('toggleBtn').disabled = false;
+    $('toggleBtn').disabled = true;
 
     state.permState = granted ? '已授权' : '被拒绝';
     if (!granted) {
-      showMessage('传感器权限被拒绝。请到浏览器设置里允许「运动与方向访问」后刷新页面重试。');
+      $('toggleBtn').disabled = false;
+      showMessage('传感器权限未获得（' + (state.permDetail || '被拒绝') + '）。' +
+        '请确认是用 Safari 打开本页（微信/QQ 内置浏览器不弹授权窗），' +
+        '并检查 设置 → Safari 浏览器 → 隐私与安全性 → 运动与方向访问 为开启，然后刷新重试。');
       updateUi();
       return;
+    }
+
+    if (isIOS() && isInAppBrowser()) {
+      showMessage('提示：检测到你可能在微信/QQ 等内置浏览器中打开。' +
+        'iOS 的传感器授权弹窗只在 Safari 中可靠，请点右上角「…」→「在 Safari 中打开」再点一次按钮。');
     }
 
     state.running = true;
@@ -408,8 +455,13 @@
     state.motionSeq = 0;
     state.orientSeq = 0;
     state.pingT = null;
+    state.motionEventCount = 0;
+    state.orientEventCount = 0;
+    state.lastMotionEventAt = 0;
+    state.lastOrientEventAt = 0;
     setToggleButton();
     openSocket();
+    $('toggleBtn').disabled = false;
     acquireWakeLock();
     updateUi();
   }
@@ -471,6 +523,32 @@
     $('oriG').textContent = fmt(o.gamma);
   }
 
+  // ------------------------------------------------------------------ 诊断
+  // 始终运行（不管有没有开始采集），点击前就能看到浏览器能力，方便排查
+  function updateDiag() {
+    var ua = navigator.userAgent;
+    var motionApi = typeof DeviceMotionEvent !== 'undefined';
+    var orientApi = typeof DeviceOrientationEvent !== 'undefined';
+    var lines = [
+      'UA: ' + ua,
+      'isSecureContext: ' + (window.isSecureContext === true),
+      '平台: ' + (isIOS() ? 'iOS' : detectDevice()),
+      '疑似内置浏览器(微信/QQ等): ' + (isInAppBrowser() ? '是' : '否'),
+      'DeviceMotionEvent: ' + motionApi,
+      'DeviceMotionEvent.requestPermission: ' + (motionApi ? (typeof DeviceMotionEvent.requestPermission) : '（事件不存在）'),
+      'DeviceOrientationEvent: ' + orientApi,
+      'DeviceOrientationEvent.requestPermission: ' + (orientApi ? (typeof DeviceOrientationEvent.requestPermission) : '（事件不存在）'),
+      '权限结果: ' + state.permState + (state.permDetail ? '（' + state.permDetail + '）' : ''),
+      'devicemotion 事件数: ' + state.motionEventCount +
+        (state.lastMotionEventAt ? '（最近 ' + ((Date.now() - state.lastMotionEventAt) / 1000).toFixed(1) + 's 前）' : '（无）'),
+      'deviceorientation 事件数: ' + state.orientEventCount +
+        (state.lastOrientEventAt ? '（最近 ' + ((Date.now() - state.lastOrientEventAt) / 1000).toFixed(1) + 's 前）' : '（无）'),
+      'WebSocket: ' + (state.wsConnected ? '已连接' : '未连接')
+    ];
+    $('diagText').textContent = lines.join('\n');
+  }
+  setInterval(updateDiag, 500);
+
   // ------------------------------------------------------------------ 启动
   if (!window.isSecureContext) {
     $('secureWarn').classList.add('show');
@@ -482,6 +560,7 @@
   });
 
   updateUi();
+  updateDiag();
 })();
 </script>
 </body>
