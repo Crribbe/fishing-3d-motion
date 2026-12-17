@@ -1,27 +1,132 @@
-# Build output
-target/
-frontend/dist/
-frontend/node_modules/
-frontend/.vite/
-release/
+# ============================================================
+# 3D 体感钓鱼模拟游戏 —— 全局 .gitignore
+# 规范依据：GIT_WORKFLOW_AI.md §六（大文件与素材管控规范）
+# 提交前请确认：无敏感信息、无编译产物、无超大未托管文件
+# ============================================================
 
-# Local configuration and secrets
-.env
-.env.*
-!.env.example
-*.local
-
-# IDE and OS files
-.idea/
-.vscode/
-*.iml
+# ---------- 操作系统 ----------
 .DS_Store
+._*
 Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
 
-# Logs and runtime files
+# ---------- IDE / 编辑器 ----------
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+*.code-workspace
+.history/
+*.swp
+*.swo
+*~
+
+# ---------- 日志与临时文件 ----------
 *.log
 logs/
-*.pid
+tmp/
+temp/
+*.tmp
+*.bak
 
-# Local screenshots / temporary artifacts
+# ---------- 敏感信息（严禁提交） ----------
+# 环境变量（请提交对应的 .env.example 模板）
+.env
+.env.*
+*.env
+!.env.example
+# 硬件 Wi-Fi / 密钥配置（请提交对应的 *.example.h 模板）
+wifi_config.h
+!wifi_config.example.h
+secrets.h
+!secrets.example.h
+# 证书与密钥
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+# 后端本地敏感配置（请提交对应的 *-example.yml 模板）
+application-local.yml
+application-local.properties
+application-secret.yml
+application-secret.properties
+application-prod.yml
+application-prod.properties
+
+# ---------- Java / Maven / Gradle（wjj） ----------
+target/
+build/
+out/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+!**/maven-wrapper.jar
+!**/gradle-wrapper.jar
+.gradle/
+.mvn/timing.properties
+
+# ---------- ESP32 / Arduino / PlatformIO（xyh） ----------
+.pio/
+.pioenvs/
+.piolibdeps/
+.vscode/.browse.c_cpp.db*
+*.elf
+*.bin
+*.hex
+*.map
+# 发布版固件例外：放到 controller/<平台>/release/ 目录即可正常提交（见 GIT_WORKFLOW_AI.md §六）
+!controller/**/release/**/*.bin
+!controller/**/release/**/*.hex
+!controller/**/release/**/*.elf
+
+# ---------- Python（外设 Demo / 脚本工具） ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---------- Node.js / 前端 ----------
+node_modules/
+dist/
+.cache/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---------- 数据库本地文件（建库脚本请放 database/ 并提交） ----------
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+
+# ---------- 外设 Demo 运行时产物（xyh） ----------
+# 录制会话数据（离线调参用，量大会膨胀仓库，不入库）
+recordings/
+# 阈值扫描生成的参数覆盖文件（调参结果如需固化，人工复制进 config.py）
+gesture/config.json
+
+# ---------- 说明 ----------
+# 图片 / 音频 / 视频 / 3D 模型 / pptx 等大体积素材不在此忽略，
+# 而是通过 .gitattributes 交给 Git LFS 托管（单文件 > 5MB 必须走 LFS）；
+# 超过 100MB 的视频或原始工程包不入 Git，请在 assets/README.md 或
+# marketing/README.md 中记录网盘链接与校验信息。
+
+# ---------- 潮汐渔港 V0.2 本地构建 / 临时目录 ----------
 .tmp/
+frontend/.vite/
+release/
