@@ -125,17 +125,29 @@ async function waitPhase(page, phase, timeout = 8000) {
 async function waitIdleReady(page, timeout = 12_000) {
   await page.waitForFunction(() => {
     const value = window.__tideHarbor?.getFishingState();
-    return value && value.spotId && value.phase === 'IDLE' && value.ready && value.pointerLocked;
+    return value && value.spotId && value.phase === 'IDLE' && value.ready && (value.pointerLocked || value.compatMode);
   }, null, { timeout });
 }
 
 async function enterFirstSpot(page) {
-  await page.locator('#spot-cards [data-action="enter-spot"]').first().click();
+  const trigger = page.locator('#spot-cards [data-action="enter-spot"]').first();
+  const box = await trigger.boundingBox();
+  if (!box) {
+    throw new Error('Spot entry button has no bounding box');
+  }
+  const anchor = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await trigger.click();
   await page.waitForSelector('#spot-view:not(.is-hidden)', { timeout: 6000 });
   await page.waitForFunction(() => !document.querySelector('#spot-view').classList.contains('is-hidden'));
   await page.waitForFunction(() => window.__tideHarbor.getFishingState().spotId === 'dawn_pier');
-  await page.waitForSelector('#pointer-capture:not(.is-hidden)', { timeout: 5000 });
+  // Clicking the lobby card is a user gesture: the game auto-locks the pointer, or
+  // falls back to compat mode when Pointer Lock is denied by the environment.
+  await page.waitForFunction(() => {
+    const value = window.__tideHarbor?.getFishingState();
+    return value && value.spotId === 'dawn_pier' && (value.pointerLocked || value.compatMode);
+  }, null, { timeout: 5000 });
   await page.waitForTimeout(300);
+  return anchor;
 }
 
 async function lockPointer(page, viaOverlay = false) {
@@ -305,6 +317,7 @@ async function main() {
   let aliceContext;
   let bobContext;
   let mobileContext;
+  let compatContext;
   try {
     // -----------------------------------------------------------------
     // 1. Bob: one complete first-person fishing session, then logout
@@ -314,10 +327,9 @@ async function main() {
     track(bob, 'Bob');
     await waitForPageReady(bob);
     await registerAccount(bob, bobName);
-    await enterFirstSpot(bob);
-    const bobAnchor = await lockPointer(bob);
+    const bobAnchor = await enterFirstSpot(bob);
     const bobBefore = await debugState(bob);
-    assert(bobBefore.pointerLocked === true, 'Bob locks the mouse for the first-person view');
+    assert(bobBefore.pointerLocked === true, 'clicking “进入第一视角” immediately locks the mouse for Bob');
     assert((await bob.locator('#reticle').isVisible()), 'the crosshair appears in first-person mode');
     await lookAroundAndBack(bob, bobAnchor);
     const bobCatch = await catchUntilSuccess(bob, bobAnchor, 160, -65);
@@ -369,19 +381,32 @@ async function main() {
     // 3. Alice enters first-person mode, aims, swings and catches
     // -----------------------------------------------------------------
     await enterFirstSpot(alice);
-    assert(await alice.locator('#pointer-capture').isVisible(), 'the first-person entry overlay explains the mouse controls');
-    assert(!(await alice.locator('#fishing-hud').isVisible()), 'the fishing HUD hides behind the entry overlay so the view stays clear');
-    assert((normalize(await alice.locator('.pointer-card').innerText())).includes('按住左键 + 移动'), 'the overlay teaches left-button hold + movement for casting');
-    await screenshot(alice, 'first-person-entry.png');
-
-    let anchor = await lockPointer(alice);
-    const lockedState = await debugState(alice);
-    assert(lockedState.pointerLocked === true, 'clicking the scene locks the mouse pointer');
+    let autoState = await debugState(alice);
+    assert(autoState.pointerLocked === true, 'clicking “进入第一视角” locks the mouse immediately — no second unlock click is needed');
     assert(await alice.locator('#reticle').isVisible(), 'the crosshair appears once pointer lock is active');
-    assert(await alice.locator('#pointer-capture').isHidden(), 'the entry overlay disappears while playing');
+    assert(await alice.locator('#pointer-capture').isHidden(), 'the entry overlay is skipped when pointer lock succeeds');
+    assert(await alice.locator('#fishing-hud').isVisible(), 'the fishing HUD is visible immediately after entering the spot');
     const initialView = await alice.evaluate(() => window.__tideHarbor.getViewAngles());
     assert(Math.abs(initialView.yaw) < 0.001 && initialView.pitch < -0.1, 'first-person mode starts facing the water');
     await screenshot(alice, 'first-person.png');
+
+    // Simulate pressing Esc: releasing the pointer must show the resume overlay.
+    await alice.evaluate(() => document.exitPointerLock());
+    await alice.waitForFunction(() => {
+      const value = window.__tideHarbor.getFishingState();
+      return value.pointerLocked === false && !document.querySelector('#pointer-capture').classList.contains('is-hidden');
+    }, null, { timeout: 3000 });
+    await alice.waitForTimeout(300);
+    assert(await alice.locator('#pointer-capture').isVisible(), 'releasing the cursor shows the resume overlay');
+    assert(!(await alice.locator('#fishing-hud').isVisible()), 'the fishing HUD hides behind the resume overlay so the view stays clear');
+    assert((normalize(await alice.locator('.pointer-card').innerText())).includes('按住左键 + 移动'), 'the overlay teaches left-button hold + movement for casting');
+    await screenshot(alice, 'first-person-entry.png');
+
+    let anchor = await lockPointer(alice, true);
+    const lockedState = await debugState(alice);
+    assert(lockedState.pointerLocked === true, 'clicking the overlay locks the mouse pointer again');
+    assert(await alice.locator('#reticle').isVisible(), 'the crosshair appears once pointer lock is active');
+    assert(await alice.locator('#pointer-capture').isHidden(), 'the overlay disappears while playing');
     await lookAroundAndBack(alice, anchor);
     await tooSoftSwing(alice, anchor);
 
@@ -506,6 +531,57 @@ async function main() {
     await mobileContext.close();
     mobileContext = null;
 
+    // -----------------------------------------------------------------
+    // 6. Compatibility mode: the game still starts when Pointer Lock is denied
+    // -----------------------------------------------------------------
+    compatContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    await compatContext.addInitScript(() => {
+      // Simulate an iframe/webview/browser policy that denies Pointer Lock.
+      const denyPointerLock = () => {
+        window.setTimeout(() => document.dispatchEvent(new Event('pointerlockerror')), 0);
+        return Promise.reject(new DOMException('Pointer Lock is blocked in this environment', 'NotAllowedError'));
+      };
+      Object.defineProperty(Element.prototype, 'requestPointerLock', {
+        configurable: true,
+        writable: true,
+        value: denyPointerLock,
+      });
+    });
+    const compat = await compatContext.newPage();
+    track(compat, 'Compat');
+    await waitForPageReady(compat);
+    await loginAccount(compat, aliceName);
+    await enterFirstSpot(compat);
+    const compatState = await debugState(compat);
+    assert(compatState.compatMode === true && compatState.pointerLocked === false,
+      'when Pointer Lock is denied, entering a spot automatically switches to compatibility mode');
+    assert(await compat.locator('#pointer-capture').isHidden() && await compat.locator('#fishing-hud').isVisible(),
+      'compat mode starts the game immediately with the HUD visible and no blocking overlay');
+    assert((await compat.locator('#hud-input-state').innerText()).includes('兼容模式'), 'the HUD clearly labels compatibility mode');
+    assert((await compat.locator('.toast-warn').allInnerTexts()).join(' ').includes('兼容模式'), 'a toast explains the compatibility controls');
+    await compat.mouse.move(360, 500);
+    await compat.waitForTimeout(120);
+    const compatViewBefore = await compat.evaluate(() => window.__tideHarbor.getViewAngles());
+    await compat.mouse.move(520, 420, { steps: 6 });
+    await compat.waitForTimeout(140);
+    const compatViewAfter = await compat.evaluate(() => window.__tideHarbor.getViewAngles());
+    assert(Math.abs(compatViewAfter.yaw - compatViewBefore.yaw) > 0.1, 'compat mode: moving the mouse over the water looks around without pointer lock');
+    await compat.mouse.move(420, 480);
+    await compat.waitForTimeout(70);
+    await compat.mouse.down();
+    await compat.mouse.move(720, 400, { steps: 8 });
+    await compat.waitForTimeout(140);
+    const compatCharge = await debugState(compat);
+    assert(compatCharge.compatMode === true && Boolean(compatCharge.gesture?.active) && compatCharge.gesture.power > 0.5,
+      'compat mode: holding the left button on the water and dragging charges a swing');
+    await compat.mouse.up();
+    await waitPhase(compat, 'CASTING', 6000);
+    assert((await debugState(compat)).lastCast?.powerPermille >= 500, 'compat mode: releasing the button casts the float');
+    await compat.waitForTimeout(380);
+    await screenshot(compat, 'compat-mode.png');
+    await compatContext.close();
+    compatContext = null;
+
     if (browserErrors.length > 0) {
       throw new Error(`Browser reported errors:\n${browserErrors.join('\n')}`);
     }
@@ -513,6 +589,7 @@ async function main() {
     console.log(`Result: ${catches} catches by Alice, coins ${coinsBeforeBuy} → ${coinsAfterPurchase}, medium power ${firstCatch.lastCast.powerPermille}‰ → full power ${fullCast.lastCast.powerPermille}‰ (${firstCatch.lastCast.distanceMeters.toFixed(2)} m → ${fullCast.lastCast.distanceMeters.toFixed(2)} m).`);
     console.log(`Bob (offline in directory): ${bobCatch.fishName} · ${bobCatch.castInfo}`);
   } finally {
+    await compatContext?.close().catch(() => {});
     await mobileContext?.close().catch(() => {});
     await aliceContext?.close().catch(() => {});
     await bobContext?.close().catch(() => {});
