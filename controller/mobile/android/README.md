@@ -1,0 +1,107 @@
+# 钓鱼体感手柄 · Android 原生 App（阶段三）
+
+> 负责人：xyh ｜ 模块：`controller/mobile/android/`
+> 协议：[docs/hardware/protocol.md](../../../docs/hardware/protocol.md)（v0.2，与网页版完全一致）
+> 设计说明：[docs/hardware/android-app-design.md](../../../docs/hardware/android-app-design.md)
+
+网页版（`controller/mobile/web-controller/`）的 Android 原生替代品：Kotlin + 最小依赖（AndroidX + OkHttp），
+单 Activity，**只负责「采集传感器 → 按协议发 JSON → 打点」**，姿态解算 / 手势识别 / ML 推理全部仍在 PC 端。
+PC 端 `server.py`、监视页、录制/ML 管线 **零改动** 即可识别这个 App。
+
+## 功能
+
+| 功能 | 说明 |
+| --- | --- |
+| 连接 | 输入 `wss://<PC-IP>:8443/ws?role=phone`（或 `--no-ssl` 时的 `ws://...`），自动记住上次地址 |
+| 采集 | 加速度计（≈60Hz）→ `motion`；旋转矢量 → `orient`；线性加速度 → `motion.accg`；陀螺仪 → `motion.rot` |
+| 心跳/统计 | 每秒 `ping`（测 RTT）+ 每秒 `stats`（采样率 / RTT / 已发数） |
+| 校准 | 「校准」按钮 → `calib request`（竖直握竿静止 3 秒），状态显示在顶部 |
+| 打点 | 抛竿 / 提竿 / 收线起 / 收线停 → `label`（PC 端 `--record` 录制时写入 `labels.csv`） |
+| 屏幕常亮 | 连接期间 `FLAG_KEEP_SCREEN_ON` |
+
+## 目录结构
+
+```text
+controller/mobile/android/
+├── settings.gradle.kts            # 仓库配置 + include(":app")
+├── build.gradle.kts               # 根构建脚本（AGP 9.5.3，apply false）
+├── gradle.properties              # JVM 参数、AndroidX 开关
+├── gradlew / gradlew.bat          # Gradle Wrapper（无需本机装 Gradle）
+├── gradle/wrapper/                # wrapper 配置（Gradle 9.8.1）
+└── app/
+    ├── build.gradle.kts           # namespace / SDK 版本 / 依赖（OkHttp 5.5.1）
+    ├── proguard-rules.pro
+    └── src/main/
+        ├── AndroidManifest.xml
+        ├── java/com/tideharbor/controller/MainActivity.kt   # 全部逻辑（单文件，~350 行）
+        └── res/
+            ├── layout/activity_main.xml        # 地址框 + 连接 + 读数 + 校准 + 4 个打点按钮
+            ├── values/strings.xml, themes.xml
+            └── xml/network_security_config.xml # 信任用户 CA（mkcert）+ 允许 ws:// 调试
+```
+
+## 构建与运行
+
+### 1. 环境
+
+- 安装 **Android Studio**（自带 Android SDK、JDK）：<https://developer.android.com/studio>
+- 需要 SDK 组件：**Platform android-37.0**、Build-Tools 36.0.0、Platform-Tools（`sdkmanager` 可装；Android Studio 首次打开也会提示装）
+- SDK 在默认位置 `%LOCALAPPDATA%\Android\Sdk` 时无需配置；否则在 `controller/mobile/android/local.properties` 写 `sdk.dir=<SDK 路径>`（该文件被 gitignore），或设环境变量 `ANDROID_HOME`
+- 首次构建会自动下载依赖（需要联网；若走代理，在 `~/.gradle/gradle.properties` 配 `systemProp.http(s).proxyHost/Port`）
+- 已验证：JDK 17 + Gradle 9.8.1（wrapper）+ AGP 9.5.3，`./gradlew assembleDebug` 构建成功
+
+### 2. 构建
+
+- **Android Studio**：`File → Open` 选 `controller/mobile/android/` → 等 Gradle Sync → 连手机（开 USB 调试）→ Run ▶
+- **命令行**：
+
+  ```bash
+  cd controller/mobile/android
+  ./gradlew assembleDebug        # 产物：app/build/outputs/apk/debug/app-debug.apk（~7.8MB）
+  adb install -r app/build/outputs/apk/debug/app-debug.apk
+  ```
+
+### 3. 手机信任 PC 的自签证书（二选一）
+
+- **推荐 `wss://`**：把 mkcert 的 `rootCA.pem` 传到手机 → 设置 → 安全 → 加密与凭据 → 安装证书 → CA 证书。
+  App 的 `network_security_config.xml` 允许「用户 CA」，与浏览器里装的同一张证书。
+- **调试用 `ws://`**：PC 端 `python server.py --no-ssl`，App 里填 `ws://<PC-IP>:8443/ws?role=phone`。
+  （`network_security_config` 允许明文流量，仅用于局域网联调。）
+
+### 4. 联调步骤
+
+1. PC 端启动服务：
+
+   ```bash
+   cd controller/pc-receiver-demo
+   python server.py               # 默认 HTTPS :8443
+   # 或录制 + ML 主识别：
+   python server.py --ml-model ml/models --record
+   ```
+
+2. 手机 App 填地址 `wss://<PC-IP>:8443/ws?role=phone` → 点「连接」→ 状态变为「已连接 · 采集中」，读数开始跳动。
+3. PC 浏览器打开 `https://localhost:8443/monitor`：应能看到设备、姿态、事件。
+4. 点「校准」，竖直握竿静止 3 秒 → 顶部显示 `done`。
+5. 正常玩：抛竿/提竿/收线，监视页出现 `pose` / `event`（或录制模式下按按钮打 `label`）。
+
+## 协议字段 ↔ Android 传感器映射
+
+| 协议字段 | Android 来源 | 说明 |
+| --- | --- | --- |
+| `motion.acc` | `TYPE_ACCELEROMETER` | 含重力加速度，m/s²（对应网页 `accelerationIncludingGravity`） |
+| `motion.accg` | `TYPE_LINEAR_ACCELERATION` | 去重力加速度；机型没有该传感器时为 `null` |
+| `motion.rot.alpha` | `TYPE_GYROSCOPE.values[2]`（绕 z） | rad/s → °/s |
+| `motion.rot.beta` | `TYPE_GYROSCOPE.values[0]`（绕 x） | rad/s → °/s |
+| `motion.rot.gamma` | `TYPE_GYROSCOPE.values[1]`（绕 y） | rad/s → °/s |
+| `motion.interval` | 硬件时间戳差值 | ms；首个包为 `null` |
+| `orient` | `TYPE_ROTATION_VECTOR` → `getRotationMatrixFromVector` → `getOrientation` | azimuth → α（归一到 0~360°），pitch → β，roll → γ |
+| `t` | `SystemClock.elapsedRealtime()` − 连接建立时刻 | 单调钟，ms，对应网页 `performance.now()` |
+| `device` | `Android <Build.MODEL>` | 与网页版 `detectDevice()` 命名风格一致 |
+
+## 已知限制 / 后续
+
+- 目前是**单 Activity 前台运行**：App 切到后台或锁屏后系统可能停止传感器回调 → 需要「常亮 + 前台」。后续可加 **Foreground Service**（`foregroundServiceType="connectedDevice"` 或 `specialUse`）支持锁屏/后台采集。
+- `registerListener(..., 16_666)` 只是**期望**采样周期，实际频率取决于硬件（多数手机 50~60Hz，接近网页版）。
+  PC 端 `ml/data.py` 会统一重采样到 60Hz，不影响识别。
+- 暂未做设置页 / 阈值面板：所有算法参数仍由 PC 端 `gesture/config.py`、`ml/models` 控制，App 保持「哑终端」。
+- 蓝牙（BLE）留到阶段五：协议层不变，把 WebSocket 传输换成 BLE GATT 即可复用同一套 JSON 打包代码。
