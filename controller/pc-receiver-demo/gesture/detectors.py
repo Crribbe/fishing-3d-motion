@@ -103,6 +103,11 @@ class CastDetector:
             )
             if jerk is not None and jerk >= cfg["cast_accg_min"]:
                 conf = min(1.0, conf + 0.05)
+            # 游戏力度：后摆峰值速度 ↑ → 甩得越远（详见 config.py cast_power_* 注释）
+            lo = cfg["cast_power_speed_lo"]
+            hi = cfg["cast_power_speed_hi"]
+            power = (self._peak_back - lo) / max(1.0, hi - lo)
+            power = min(1.0, max(cfg["cast_power_min_permille"] / 1000.0, power))
             events.append({
                 "name": "cast", "t": t_ms, "confidence": round(conf, 3),
                 "detail": {
@@ -111,6 +116,7 @@ class CastDetector:
                     "duration_ms": round(t_ms - self._t0),
                     "elev_start_deg": None if self._elev0 is None else round(self._elev0, 1),
                     "amp_back_deg": round(self._a_back, 1),
+                    "power_permille": int(round(power * 1000)),
                     "axis": "beta",
                 },
             })
