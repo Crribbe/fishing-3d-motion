@@ -89,6 +89,12 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
             Map<String, String> env = new LinkedHashMap<>(builder.environment());
             // Chromium is started by the game, not by an interactive shell.
             env.remove("ELECTRON_RUN_AS_NODE");
+            // Give the browser a temp folder the installer can actually write to;
+            // locked-down machines sometimes deny the inherited user temp directory,
+            // which makes the renderer crash on startup.
+            String temp = resolveTempDirectory().toString();
+            env.put("TEMP", temp);
+            env.put("TMP", temp);
             builder.environment().clear();
             builder.environment().putAll(env);
             builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
@@ -183,6 +189,17 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
             log.warn("无法创建浏览器配置目录 {}：{}", base, exception.getMessage());
         }
         return base;
+    }
+
+    private Path resolveTempDirectory() {
+        try {
+            Path temp = DesktopPaths.resolve().tempDirectory();
+            Files.createDirectories(temp);
+            return temp;
+        } catch (IOException exception) {
+            log.warn("无法准备浏览器临时目录：{}", exception.getMessage());
+            return Path.of(System.getProperty("java.io.tmpdir", "."));
+        }
     }
 
     private void registerShutdownHook(Process process) {

@@ -175,9 +175,6 @@ final class DesktopBrowser {
         command.add("--user-data-dir=" + profileDir.toAbsolutePath());
         command.add("--no-first-run");
         command.add("--no-default-browser-check");
-        command.add("--disable-background-mode");
-        command.add("--disable-features=Translate,msEdgeTranslate");
-        command.add("--disable-sync");
         // Extra switches for local diagnostics; empty in normal play.
         String extra = System.getenv("FISHING_BROWSER_ARGS");
         if (extra != null && !extra.isBlank()) {
