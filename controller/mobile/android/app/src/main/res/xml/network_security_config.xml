@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  网络安全配置：
+  1. 信任系统 CA + 用户 CA（mkcert 生成的 rootCA 安装在「用户证书」里，
+     与浏览器里装的同一张，这样 wss://<PC-IP>:8443 才能握手成功）
+  2. 允许明文 ws://（仅用于关闭 SSL 的调试模式；正式用 wss）
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="user" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
