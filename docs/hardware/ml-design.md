@@ -1,7 +1,7 @@
 # 手势识别 ML 方案设计（阶段二·ML）
 
 > 负责人：xyh ｜ 模块：`controller/pc-receiver-demo/ml/`
-> 关联：[hardware-link-design.md](./hardware-link-design.md) · [protocol.md](./protocol.md) · 规则基线：`controller/pc-receiver-demo/gesture/`
+> 关联：[hardware-link-design.md](./hardware-link-design.md) · [protocol.md](./protocol.md) · [录制指南.md](./录制指南.md) · 规则基线：`controller/pc-receiver-demo/gesture/`
 
 ## 1. 目标
 
