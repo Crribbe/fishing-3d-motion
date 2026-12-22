@@ -175,6 +175,13 @@ final class DesktopBrowser {
         command.add("--user-data-dir=" + profileDir.toAbsolutePath());
         command.add("--no-first-run");
         command.add("--no-default-browser-check");
+        // Compatibility switch for machines whose graphics driver crashes the
+        // renderer inside the game window (blank page): FISHING_BROWSER_SAFE_MODE=1.
+        String safeMode = System.getenv("FISHING_BROWSER_SAFE_MODE");
+        if (safeMode != null && !safeMode.isBlank() && Boolean.parseBoolean(safeMode)) {
+            command.add("--disable-gpu");
+            command.add("--disable-gpu-compositing");
+        }
         // Extra switches for local diagnostics; empty in normal play.
         String extra = System.getenv("FISHING_BROWSER_ARGS");
         if (extra != null && !extra.isBlank()) {

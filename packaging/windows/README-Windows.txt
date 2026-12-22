@@ -47,6 +47,8 @@ Windows 10/11 默认自带 Edge，无需额外下载浏览器。
 - 双击后弹出「潮汐渔港已经在运行」：已经有一个游戏窗口开着，切换过去即可。
 - 窗口没出现：确认系统里有 Microsoft Edge 或 Google Chrome；
   也可用环境变量 FISHING_BROWSER_PATH 指定浏览器 exe 的完整路径。
+- 窗口是空白页 / 提示页面崩溃：把环境变量 FISHING_BROWSER_SAFE_MODE 设为 1
+  后重新打开（会关闭显卡加速，用软件渲染），登录/钓鱼玩法不受影响。
 - 想固定端口：设置环境变量 FISHING_PORT（默认由程序自动挑选空闲端口，只监听 127.0.0.1）。
 - 未签名的自制程序可能触发 Windows SmartScreen 提示；选择“更多信息 → 仍要运行”。
 - 存档说明：账号/金币/装备/用时保存在本机 MySQL 的 fishing_game 库，不在 exe 文件夹内；
