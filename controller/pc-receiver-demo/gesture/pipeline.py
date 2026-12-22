@@ -167,21 +167,26 @@ class GesturePipeline:
 
     # ------------------------------------------------------------- 消息装配
 
-    def _emit_event(self, broadcast: list[dict], record_only: list[dict],
-                    ev: dict, pc_t_ms: float) -> None:
+    def assemble_event(self, name: str, t_ms: float, confidence: float, detail: dict) -> dict:
+        """装配一条协议事件消息（规则事件与 ML 事件共用同一序号 / device 约定）。"""
         self.event_seq += 1
         message = {
             "v": 1,
             "type": "event",
             "seq": self.event_seq,
-            "name": ev["name"],
-            "t": round(pc_t_ms, 3),
-            "confidence": ev["confidence"],
-            "detail": ev["detail"],
+            "name": name,
+            "t": round(t_ms, 3),
+            "confidence": confidence,
+            "detail": detail,
             "src": self.src,
         }
         if self.device:
             message["device"] = self.device
+        return message
+
+    def _emit_event(self, broadcast: list[dict], record_only: list[dict],
+                    ev: dict, pc_t_ms: float) -> None:
+        message = self.assemble_event(ev["name"], pc_t_ms, ev["confidence"], ev["detail"])
         if ev["confidence"] >= self.cfg["event_min_confidence"]:
             broadcast.append(message)
         else:

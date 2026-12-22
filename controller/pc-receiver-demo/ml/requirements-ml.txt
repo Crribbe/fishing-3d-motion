@@ -1,0 +1,4 @@
+numpy>=1.26
+scikit-learn>=1.4
+# CNN 对照模型（可选，约 200MB）：
+# torch>=2.2
