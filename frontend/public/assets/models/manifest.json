@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "description": "Optional MiniMax GLB replacements. Empty list = use the built-in placeholder harbor. See docs/ASSET_GUIDE.md for the full schema and an example.",
+  "models": []
+}

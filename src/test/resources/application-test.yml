@@ -1,0 +1,28 @@
+spring:
+  datasource:
+    url: ${FISHING_TEST_DB_URL:jdbc:mysql://127.0.0.1:3306/fishing_game_test?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    username: ${FISHING_TEST_DB_USER:${FISHING_DB_USER:fishing_app}}
+    password: ${FISHING_TEST_DB_PASSWORD:${FISHING_DB_PASSWORD:fishing_dev_pw}}
+
+fishing:
+  tick-ms: 15
+  bite-min-ms: 30
+  bite-max-ms: 60
+  cast-cooldown-ms: 80
+  reel-progress-base: 75.0
+  reel-slack-decay: 1.2
+  tension-start: 5.0
+  tension-gain-base: 8.0
+  tension-recovery: 40.0
+  fight-timeout-ms: 45000
+  starter-coins: 500
+  playtime-flush-ms: 150
+  cast-min-power-permille: 120
+  cast-rare-bonus-max: 0.80
+  cast-min-distance-meters: 5.0
+  cast-max-distance-meters: 18.0
+
+logging:
+  level:
+    root: WARN
+    com.tideharbor.fishing: INFO

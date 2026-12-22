@@ -1,0 +1,56 @@
+server:
+  port: ${FISHING_PORT:8080}
+  address: ${FISHING_HOST:0.0.0.0}
+  error:
+    include-message: never
+    include-stacktrace: never
+
+spring:
+  application:
+    name: tide-harbor
+  datasource:
+    url: ${FISHING_DB_URL:jdbc:mysql://127.0.0.1:3306/fishing_game?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC}
+    username: ${FISHING_DB_USER:fishing_app}
+    password: ${FISHING_DB_PASSWORD:fishing_dev_pw}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      pool-name: tide-harbor-pool
+      maximum-pool-size: 12
+      minimum-idle: 2
+      connection-timeout: 5000
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    validate-migration-naming: true
+  threads:
+    virtual:
+      enabled: true
+  web:
+    resources:
+      add-mappings: true
+
+fishing:
+  tick-ms: 50
+  bite-min-ms: 1200
+  bite-max-ms: 2800
+  cast-cooldown-ms: 600
+  strike-window-base-ms: 1700
+  reel-progress-base: 12.0
+  reel-slack-decay: 1.2
+  tension-start: 12.0
+  tension-gain-base: 23.0
+  tension-recovery: 24.0
+  fight-timeout-ms: 45000
+  starter-coins: 60
+  token-ttl-hours: 168
+  playtime-flush-ms: 10000
+  cast-min-power-permille: 120
+  cast-rare-bonus-max: 0.80
+  cast-min-distance-meters: 5.0
+  cast-max-distance-meters: 18.0
+
+logging:
+  level:
+    root: INFO
+    com.tideharbor.fishing: INFO
+    org.springframework.web.socket: WARN

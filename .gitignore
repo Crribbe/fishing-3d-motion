@@ -125,3 +125,8 @@ gesture/config.json
 # 而是通过 .gitattributes 交给 Git LFS 托管（单文件 > 5MB 必须走 LFS）；
 # 超过 100MB 的视频或原始工程包不入 Git，请在 assets/README.md 或
 # marketing/README.md 中记录网盘链接与校验信息。
+
+# ---------- 潮汐渔港 V0.2 本地构建 / 临时目录 ----------
+.tmp/
+frontend/.vite/
+release/
