@@ -227,15 +227,20 @@ PC 端互补滤波姿态解算的连续输出，供监视页画鱼竿、游戏�
 ```json
 { "v": 1, "type": "event", "seq": 7, "name": "cast", "t": 21300.4, "confidence": 0.93,
   "detail": { "peak_back_dps": 242.2, "fwd_speed_dps": 218.7, "duration_ms": 278,
-              "elev_start_deg": 54.4, "amp_back_deg": 21.3, "axis": "beta" },
+              "elev_start_deg": 54.4, "amp_back_deg": 21.3, "power_permille": 406, "axis": "beta" },
   "src": "live", "device": "iPhone" }
 ```
 
 | `name` | 检测逻辑 | `detail` |
 | :--- | :--- | :--- |
-| `cast` 抛竿 | β 轴双相：合格后摆（积分角 ≥ `cast_a_back_min` 且峰值 ≥ `cast_t_back_min`，竿抬角 ≥ `cast_elev_min`）→ 500ms 内反向前摆过阈 | `peak_back_dps` / `fwd_speed_dps` / `duration_ms` / `elev_start_deg` / `amp_back_deg` |
+| `cast` 抛竿 | β 轴双相：合格后摆（积分角 ≥ `cast_a_back_min` 且峰值 ≥ `cast_t_back_min`，竿抬角 ≥ `cast_elev_min`）→ 500ms 内反向前摆过阈 | `peak_back_dps` / `fwd_speed_dps` / `duration_ms` / `elev_start_deg` / `amp_back_deg` / `power_permille` |
 | `lift` 提竿 | β 轴单相脉冲：起跳即发，要求低竿位（≤ `lift_elev_max`）+ 前 500ms 无预摆 | `peak_gyro_dps` / `jerk` |
 | `reel` 收线 | γ 轴交替半圈计数：3 个合格半圈 → `phase:"start"`；每半圈 → `phase:"tick"`（`direction` ±1、`deg`、`hz`）；空隙 >800ms → `phase:"stop"` | `phase` + `half_turns` / `direction` / `deg` / `hz` |
+
+> **游戏对接（v0.3 增补）**：`cast.detail.power_permille`（120–1000）由后摆峰值速度线性映射
+> （`cast_power_speed_lo`→下限 120，`cast_power_speed_hi`→1000，见 `gesture/config.py`），
+> 游戏端可直接作为 `CAST.powerPermille` 使用。`event → 游戏指令`（CAST / STRIKE / REEL_START / REEL_STOP）
+> 的完整映射与联调步骤见 [game-integration.md](./game-integration.md)。
 
 检测参数集中在 `controller/pc-receiver-demo/gesture/config.py`（可被 `gesture/config.json` 覆盖），
 用 `python -m gesture.sweep` 对真机录制数据做网格扫描调参。

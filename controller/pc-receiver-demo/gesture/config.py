@@ -44,6 +44,11 @@ CONFIG: dict = {
     "cast_elev_min": 30.0,
     "cast_accg_min": 12.0,       # 前摆线性加速度佐证（m/s²，仅置信度）
     "cast_cooldown_ms": 1500,    # 触发后抑制窗口
+    # 游戏力度输出（cast 事件 detail.power_permille）：后摆峰值速度线性映射到 0–1000。
+    # 游戏 CAST 指令的 powerPermille 直接用它；下限与游戏 castMinPowerPermille 默认值对齐。
+    "cast_power_speed_lo": 100.0,    # 后摆峰值 ≤ 此值（°/s）→ 取下限
+    "cast_power_speed_hi": 450.0,    # 后摆峰值 ≥ 此值（°/s）→ 1000（满力）
+    "cast_power_min_permille": 120,  # 力度下限（千分比），对应游戏 castMinPowerPermille
 
     # ---------- lift 提竿（β 轴单相脉冲，起跳即发） ----------
     "lift_t_on": 180.0,          # 起跳阈值（°/s）

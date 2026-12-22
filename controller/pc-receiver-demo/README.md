@@ -157,6 +157,10 @@ python simulate_controller.py --script lift   # 提竿：低竿位急拉
 python simulate_controller.py --script reel   # 收线：绕竿交替旋转 6 个半圈
 python simulate_controller.py --script walk   # 走路噪声（负向语料，应零误报）
 python simulate_controller.py --script mix    # 完整流程：抛 → 提 → 收 → 走
+
+# 自动化联调（见 docs/hardware/game-integration.md）：
+python simulate_controller.py --script lift --lead-seconds 0.15   # 缩短开头静置，赶在咬钩窗口内
+python simulate_controller.py --script reel --trigger-stdin        # 先连上待命，stdin 来一行才动作
 ```
 
 ## 7. 姿态解算与动作识别（阶段二）

@@ -27,6 +27,7 @@ import math
 import random
 import ssl
 import sys
+import threading
 import time
 
 import websockets
@@ -83,13 +84,22 @@ class MotionScript:
         }
 
 
+def apply_lead(script: MotionScript, lead_seconds: float | None) -> None:
+    """覆盖剧本开头的静置阶段时长（自动化联调用：提竿必须在咬钩窗口内及时送达）。"""
+    if lead_seconds is None or not script.stages:
+        return
+    frames, beta, gamma, alpha = script.stages[0]
+    if beta == 0 and gamma == 0 and alpha == 0:      # 只改「静置」阶段
+        script.stages[0] = (max(1, round(lead_seconds * 60)), beta, gamma, alpha)
+
+
 def build_script(name: str, rng: random.Random) -> MotionScript:
     """构造各剧本（帧数 @60Hz：60 帧 = 1s）。"""
     if name == "cast":
         s = MotionScript(rng, initial_phi=60.0)
         return (s.hold(60)                      # 静置引杆（高竿位 60°）
                  .hold(12, beta=250.0)          # 后摆（+50°）
-                 .hold(5, beta=0.0)             # 引而不发
+                 .hold(3, beta=0.0)             # 引而不发（≤3 帧：检测器低角超时 100ms，留出掉帧裕度）
                  .hold(9, beta=-400.0)          # 前摆（−60°）
                  .hold(90, beta=0.0))           # 收势静置
     if name == "lift":
@@ -116,7 +126,7 @@ def build_script(name: str, rng: random.Random) -> MotionScript:
     if name == "mix":
         s = MotionScript(rng, initial_phi=60.0)
         (s.hold(60)
-         .hold(12, beta=250.0).hold(5).hold(9, beta=-400.0).hold(60))     # 抛竿
+         .hold(12, beta=250.0).hold(3).hold(9, beta=-400.0).hold(60))     # 抛竿
         s.hold(30, beta=0.0)                                              # 等鱼（竿放低）
         # 提竿：先把竿放到低竿位（脚本直接用 φ 快进）——用 β 负脉冲降竿
         s.hold(6, beta=-120.0)                                            # 降竿
@@ -160,9 +170,26 @@ def orient_message(sample: dict, seq: int, t_ms: float) -> dict:
     }
 
 
-async def run(url: str, rate: float, duration: float | None, insecure: bool, script: str) -> None:
+def _wait_stdin(triggered: threading.Event) -> None:
+    """--trigger-stdin：从 stdin 读到任意一行就开始剧本（供自动化联调精确对时）。"""
+    try:
+        for _line in sys.stdin:
+            triggered.set()
+            return
+    except Exception:  # noqa: BLE001
+        return
+
+
+async def run(url: str, rate: float, duration: float | None, insecure: bool, script: str,
+              lead_seconds: float | None = None, trigger_stdin: bool = False) -> None:
     rng = random.Random(20261217)
     motion = build_script(script, rng)
+    apply_lead(motion, lead_seconds)
+    triggered = threading.Event()
+    if trigger_stdin:
+        threading.Thread(target=_wait_stdin, args=(triggered,), daemon=True).start()
+    # 等待触发期间：保持剧本初始姿态静置（管线保持在线，收到信号瞬间开始动作）
+    idle = MotionScript(rng, initial_phi=motion.phi)
     ssl_ctx = None
     if url.startswith("wss://") and insecure:
         ssl_ctx = ssl.create_default_context()
@@ -207,7 +234,7 @@ async def run(url: str, rate: float, duration: float | None, insecure: bool, scr
 
                 now = time.perf_counter()
                 t_ms = (now - start) * 1000
-                sample = motion.sample()
+                sample = motion.sample() if (not trigger_stdin or triggered.is_set()) else idle.sample()
 
                 state["motion_seq"] += 1
                 await ws.send(json.dumps(motion_message(sample, state["motion_seq"], t_ms, rng)))
@@ -256,9 +283,14 @@ def main() -> None:
     parser.add_argument("--script", default="demo",
                         choices=["demo", "cast", "lift", "reel", "walk", "mix"],
                         help="手势剧本（默认 demo 缓慢摆动）")
+    parser.add_argument("--lead-seconds", type=float, default=None,
+                        help="覆盖剧本开头的静置时长（秒）；自动化联调用，例如提竿在咬钩窗口内送达")
+    parser.add_argument("--trigger-stdin", action="store_true",
+                        help="先连接并保持初始姿态待命，从 stdin 收到一行后才开始播放剧本")
     args = parser.parse_args()
     try:
-        asyncio.run(run(args.url, args.rate, args.duration, args.insecure, args.script))
+        asyncio.run(run(args.url, args.rate, args.duration, args.insecure, args.script,
+                        args.lead_seconds, args.trigger_stdin))
     except KeyboardInterrupt:
         print("\n[sim] 已停止")
 
