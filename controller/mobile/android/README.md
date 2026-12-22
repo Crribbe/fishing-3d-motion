@@ -105,3 +105,27 @@ controller/mobile/android/
   PC 端 `ml/data.py` 会统一重采样到 60Hz，不影响识别。
 - 暂未做设置页 / 阈值面板：所有算法参数仍由 PC 端 `gesture/config.py`、`ml/models` 控制，App 保持「哑终端」。
 - 蓝牙（BLE）留到阶段五：协议层不变，把 WebSocket 传输换成 BLE GATT 即可复用同一套 JSON 打包代码。
+
+## 常见问题（真机联调）
+
+| 现象（状态栏显示） | 原因 | 解决 |
+| --- | --- | --- |
+| `连接失败：... CertPathValidatorException: Trust anchor for certification path not found` | 手机不信任 PC 的自签证书：mkcert rootCA 没装，或装错类别 | 见下方「安装 mkcert rootCA」步骤 |
+| `连接失败：... SSLPeerUnverifiedException: Hostname 192.168.x.x not verified` | 证书 SAN 里没有当前 PC 的 IP（路由器 DHCP 重新分配了 IP / 换了网卡） | 在 `controller/pc-receiver-demo/certs/` 下用**当前 IP** 重签：`mkcert -cert-file cert.pem -key-file key.pem localhost 127.0.0.1 <当前IP>` → 重启 `server.py` → App 里地址同步改成新 IP |
+| `连接失败：Failed to connect to ...` / 超时 | IP 填错、Windows 防火墙拦了、或手机和 PC 不在同一 Wi-Fi | `ipconfig` 看 **Wi-Fi 网卡** 的 IPv4；地址必须是 `wss://<IP>:8443/ws?role=phone`；防火墙允许「专用网络」入站 |
+
+### 安装 mkcert rootCA（只需一次）
+
+1. 找到 CA：`mkcert -CAROOT` → 目录下的 `rootCA.pem`。**只传 `rootCA.pem`**（`rootCA-key.pem` 是私钥，绝不能外传）。
+2. **改扩展名为 `.crt`**（如 `rootCA.crt`，内容不用改）——很多文件选择器不认 `.pem`。
+3. 传到手机（USB 复制到 Download，或 `adb push rootCA.crt /sdcard/Download/`）。
+4. 手机：设置 → 安全 / 安全与隐私 → 更多安全设置 → **加密与凭据** → **安装证书** → **CA 证书** → 忽略风险提示 → 选 `rootCA.crt`。
+   - 必须选「CA 证书」；选「VPN 与应用用户证书」无效。
+   - 部分机型需要先设置锁屏密码；小米 / HyperOS / 澎湃 OS 在「设置 → 密码与安全」下，华为在「设置 → 安全」下。
+5. 验证：加密与凭据 → 受信任的凭据 → **用户** 标签页应出现 `mkcert development CA`。
+6. 重新打开 App → 连接。
+
+### 快速绕过证书（仅局域网调试）
+
+PC 端 `python server.py --no-ssl`，App 地址填 `ws://<PC-IP>:8443/ws?role=phone`
+（`network_security_config.xml` 已允许明文流量）。
