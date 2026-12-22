@@ -84,8 +84,14 @@ pip install -r requirements.txt
    mkcert -cert-file certs/cert.pem -key-file certs/key.pem <PC的局域网IP> localhost 127.0.0.1
    ```
 
+   > ⚠️ **IP 会被写进证书 SAN**。路由器 DHCP 重新分配 IP 后（例如 `192.168.72.219` → `192.168.192.219`），
+   > 浏览器可点「继续访问」，但 **Android App 的 OkHttp 会直接拒绝（Hostname not verified）**——用新 IP 重跑上面这条命令并重启 `server.py` 即可。
+   > 也可以一次把多个常用 IP 都写进去：`... <IP1> <IP2> localhost 127.0.0.1`。
+
 4. 让手机信任这张 CA（只需做一次）：
-   - **Android**：把 `mkcert -CAROOT` 目录下的 `rootCA.pem` 传到手机 → 设置 → 安全 → 加密与凭据 → 安装 CA 证书 → 用户凭据。
+   - **Android**：`mkcert -CAROOT` 目录下的 `rootCA.pem` **改名成 `.crt`** 再传到手机 → 设置 → 安全 → 更多安全设置 → 加密与凭据 → 安装证书 → **CA 证书**（不是「VPN 与应用用户证书」）→ 选文件。装完在「受信任的凭据 → 用户」应看到 `mkcert development CA`。
+     > Android 原生 App 报 `CertPathValidatorException: Trust anchor for certification path not found` = 这一步没装好（App 已通过 network_security_config 允许用户 CA）。
+   - **iPhone**：把 `rootCA.pem` 传到手机（AirDrop / 邮件 / 文件 App）→ 设置 → 通用 → VPN 与设备管理 → 安装描述文件 → 设置 → 通用 → 关于本机 → 证书信任设置 → 打开 mkcert CA 的完全信任。
    - **iPhone**：把 `rootCA.pem` 传到手机（AirDrop / 邮件 / 文件 App）→ 设置 → 通用 → VPN 与设备管理 → 安装描述文件 → 设置 → 通用 → 关于本机 → 证书信任设置 → 打开 mkcert CA 的完全信任。
 
 ### 方案 B：cloudflared 隧道（免证书，需要联网）
