@@ -16,9 +16,17 @@
 - **素材与推广**：图片 / 音频 / 音乐 / 3D 模型，发行推广方案与实施记录
 - **全套文档**：需求分析、概要设计、详细设计、测试报告、运营测算
 
-## 游戏原型：潮汐渔港 V0.2
+## 游戏原型：潮汐渔港 V0.3
 
-本分支新增了可运行的第一人称单人 Web 3D 钓鱼游戏原型 **「潮汐渔港」V0.2**（鼠标环顾 + 按住左键挥竿远投 + 异步渔夫名录 + Windows 免安装 EXE）。上面的团队目录结构保持不变，游戏原型位于仓库根目录的 `src/`、`frontend/`、`pom.xml`、`scripts/`、`packaging/` 等路径。
+本分支新增了可运行的第一人称单人 Web 3D 钓鱼游戏原型 **「潮汐渔港」V0.3**（鼠标环顾 + 满幅回收的时机甩竿 + 3D 鱼与上钩动画 + 稀有度镜头挣扎 + 异步渔夫名录 + Windows 免安装 EXE）。上面的团队目录结构保持不变，游戏原型位于仓库根目录的 `src/`、`frontend/`、`pom.xml`、`scripts/`、`packaging/` 等路径。
+
+最快的跑法（需要 JDK 21、Maven、MySQL 8；构建前端还需要 Node 20+ 与 pnpm）：
+
+```powershell
+.\scripts\setup-db.cmd    # 建 fishing_game / fishing_game_test 与 fishing_app 账号（Flyway 自动建表）
+.\scripts\build.cmd       # pnpm 构建前端 + mvn package
+.\scripts\run.cmd         # 然后浏览器打开 http://localhost:8080
+```
 
 - 运行、操作、数值与 Windows EXE 说明：[GAME_GUIDE.md](./GAME_GUIDE.md)
 - 产品方案与验收记录：[GAME_PROPOSAL.md](./GAME_PROPOSAL.md)
