@@ -60,12 +60,16 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
     private volatile boolean replacedByFallback;
     /** Set while the crashed window is being replaced: the old process exit is expected. */
     private volatile boolean relaunching;
+    /** Opt-out for the relaxed-sandbox retry (players who prefer a browser tab). */
+    private final boolean strictSandbox;
 
     public DesktopWindowLauncher(Environment environment, ConfigurableApplicationContext context,
                                  PageLoadTracker pageLoads) {
         this.environment = environment;
         this.context = context;
         this.pageLoads = pageLoads;
+        String strict = System.getenv("FISHING_WINDOW_STRICT_SANDBOX");
+        this.strictSandbox = strict != null && !strict.isBlank() && Boolean.parseBoolean(strict);
     }
 
     @Override
@@ -149,7 +153,7 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
                 if (shuttingDown || replacedByFallback) {
                     return;
                 }
-                if (!alreadyRelaxed) {
+                if (!alreadyRelaxed && !strictSandbox) {
                     log.warn("游戏窗口没有渲染页面，正在关闭 Chromium 沙箱后重试。");
                     relaunching = true;
                     destroyQuietly(process);
