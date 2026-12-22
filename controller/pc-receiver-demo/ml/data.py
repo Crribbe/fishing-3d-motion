@@ -92,6 +92,11 @@ def load_session(name: str, csv_path: Path, labels_path: Path | None = None) -> 
     if len(t) > 1 and np.any(np.diff(t) < 0):
         order = np.argsort(t, kind="stable")
         t, acc, rot = t[order], acc[order], rot[order]
+    # 同一录制目录下可能有多个 session 共用一份 labels.csv：
+    # 只保留时间落在本 session 范围内的标签（否则属于别的 session）
+    if len(t) > 0:
+        t_min, t_max = float(t[0]), float(t[-1])
+        labels = [l for l in labels if t_min <= l["t"] <= t_max]
     return Session(name=name, t_ms=t, acc=acc, rot=rot, labels=labels)
 
 
@@ -108,8 +113,15 @@ def resample(session: Session, hz: float = SAMPLE_HZ) -> tuple[np.ndarray, np.nd
     return t_grid, acc_r, rot_r, t0
 
 
+# cast / lift 的窗口移位增强：同一个打点，窗口结尾往后挪 deltas（60Hz 样本数）各取一窗。
+# 目的：14 个抛竿样本模型会过拟合"动作在窗口里的位置"，移位增强教它位置不变性
+#（在线推理时窗口结尾相对动作的位置本来就会漂移 0~300ms）。0 = 原窗口。
+SHIFT_AUG = (0, 6, 12, 18)
+
+
 def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
-                         idle_every: int = 2, margin: int = 8
+                         idle_every: int = 2, margin: int = 8,
+                         shift_aug: tuple[int, ...] = SHIFT_AUG
                          ) -> tuple[np.ndarray, np.ndarray]:
     """从一个 session 截出带标签窗口。返回 (windows (n, window, 6), labels (n,) str)。"""
     t_grid, acc, rot, t0 = resample(session)
@@ -126,13 +138,15 @@ def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
     picked: list[tuple[int, str]] = []
     spans: list[tuple[int, int]] = []                    # 手势占用区间（idle 要避开）
     labels = session.labels
+    shifts = tuple(sorted(set(shift_aug))) if shift_aug else (0,)
     i = 0
     while i < len(labels):
         g = labels[i]["gesture"]
         idx = idx_of(labels[i]["t"])
         if g in ("cast", "lift"):
-            picked.append((idx, g))
-            spans.append((idx - window, idx))
+            for d in shifts:
+                picked.append((idx + d, g))
+            spans.append((idx - window, idx + shifts[-1]))
             i += 1
         elif g == "reel_start":
             j = i + 1

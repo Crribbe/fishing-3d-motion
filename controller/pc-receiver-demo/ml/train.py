@@ -70,21 +70,32 @@ def train_rf(windows: np.ndarray, y: np.ndarray, groups: np.ndarray,
     uniq = sorted(set(groups))
     n_splits = min(5, len(uniq))
     if n_splits >= 2:
-        y_true_all: list = []
-        y_pred_all: list = []
         gkf = GroupKFold(n_splits=n_splits)
-        for tr, va in gkf.split(x, y, groups):
-            pipe = make_pipeline(
-                StandardScaler(),
-                RandomForestClassifier(n_estimators=300, max_depth=8,
-                                       class_weight="balanced_subsample",
-                                       random_state=seed),
-            )
-            pipe.fit(x[tr], y[tr])
-            y_true_all.extend(list(y[va]))
-            y_pred_all.extend(list(pipe.predict(x[va])))
-        metrics["window_level_cv"] = _window_report(y_true_all, y_pred_all)
-        _print_report(metrics["window_level_cv"], f"RF · {n_splits} 折 GroupKFold（按 session 分组）")
+        folds = list(gkf.split(x, y, groups))
+        # 检查 GroupKFold 是否可用：若某个验证折里出现了训练折里完全没有的类别，
+        # 该折无法评估（例如"每个动作只录在一个 session 里"的数据组织方式）
+        cv_valid = all(not (set(y[va]) - set(y[tr])) for tr, va in folds)
+        if cv_valid:
+            y_true_all: list = []
+            y_pred_all: list = []
+            for tr, va in folds:
+                pipe = make_pipeline(
+                    StandardScaler(),
+                    RandomForestClassifier(n_estimators=300, max_depth=8,
+                                           class_weight="balanced_subsample",
+                                           random_state=seed),
+                )
+                pipe.fit(x[tr], y[tr])
+                y_true_all.extend(list(y[va]))
+                y_pred_all.extend(list(pipe.predict(x[va])))
+            metrics["window_level_cv"] = _window_report(y_true_all, y_pred_all)
+            _print_report(metrics["window_level_cv"], f"RF · {n_splits} 折 GroupKFold（按 session 分组）")
+        else:
+            metrics["window_level_cv"] = None
+            metrics["cv_skipped"] = "some classes appear in only one session"
+            print("⚠ GroupKFold 跳过：有类别只出现在单个 session 中（验证折里的类别在训练折里没有样本）。")
+            print("  → 跨 session 泛化评估要等下次录制时把多种动作混在同一个 session 里再做。")
+            print("  → 现在只能报告训练集内（回放）指标，见 ml.evaluate --continuous。")
     else:
         metrics["window_level_cv"] = None
         print("（只有 1 个 session 组，跳过交叉验证）")
