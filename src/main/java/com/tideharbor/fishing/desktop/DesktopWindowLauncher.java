@@ -42,15 +42,20 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
 
     private final Environment environment;
     private final ConfigurableApplicationContext context;
+    private final PageLoadTracker pageLoads;
 
     private Process windowProcess;
     private Path profileDirectory;
     private int serverPort = 8080;
     private boolean shuttingDown;
+    /** Set when the broken window is replaced by the system browser: keep serving. */
+    private volatile boolean replacedByFallback;
 
-    public DesktopWindowLauncher(Environment environment, ConfigurableApplicationContext context) {
+    public DesktopWindowLauncher(Environment environment, ConfigurableApplicationContext context,
+                                 PageLoadTracker pageLoads) {
         this.environment = environment;
         this.context = context;
+        this.pageLoads = pageLoads;
     }
 
     @Override
@@ -108,7 +113,37 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
         windowProcess = process;
         registerShutdownHook(process);
         monitor(process, url);
+        verifyPageRendered(process);
         log.info("游戏窗口已打开。关闭窗口即退出 Tide Harbor。");
+    }
+
+    /**
+     * A managed machine can hand the browser a restricted token, which crashes the
+     * renderer and leaves a blank window. If the page was never requested, close the
+     * broken window and open the game in the default browser instead.
+     */
+    private void verifyPageRendered(Process process) {
+        long before = pageLoads.pageLoads();
+        Thread check = new Thread(() -> {
+            try {
+                Thread.sleep(12_000);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (shuttingDown || !process.isAlive()) {
+                return;
+            }
+            if (pageLoads.pageLoads() > before) {
+                return;
+            }
+            log.warn("游戏窗口没有加载任何页面，改用系统默认浏览器打开。");
+            replacedByFallback = true;
+            destroyQuietly(process);
+            fallbackToDefaultBrowser("游戏窗口未能显示页面。");
+        }, "tide-harbor-window-check");
+        check.setDaemon(true);
+        check.start();
     }
 
     private int resolvePort(ApplicationReadyEvent event) {
@@ -131,6 +166,10 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
                 int code = process.exitValue();
                 long livedMillis = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
                 log.info("游戏窗口进程退出，退出码 {}，存活 {} ms", code, livedMillis);
+                if (replacedByFallback) {
+                    log.info("已切换到系统浏览器，本地服务继续运行。");
+                    return;
+                }
                 // Closing the window can report a non-zero code on Windows, so a
                 // normal close is recognised by how long the window was alive.
                 if (code != 0 && livedMillis < FAST_FAILURE.toMillis()) {
