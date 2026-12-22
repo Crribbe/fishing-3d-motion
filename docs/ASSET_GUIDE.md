@@ -2,7 +2,7 @@
 
 本文对应素材接入（M4）。当前版本是**单人第一人称**：场景与第一人称鱼竿、手、浮漂、鱼线、落点环都由 Three.js 低多边形几何体程序化生成，没有模型时游戏也永远不会缺图或报错退出。
 
-> **V0.2 自动加载只支持 `spot`（整片钓场环境）。** V0.1 的 `avatar`（第三人称玩家角色）槽位已经随多人/第三人称模式一起移除；本版本没有其他玩家的 3D 头像，也没有第三人称主角。第一人称鱼竿/手、鱼、浮漂替换与动画不在自动 manifest 内，详见 §2 的现状列。
+> **V0.3 自动加载支持 `spot`（整片钓场环境）与 `fish`（上钩鱼模型）。** V0.1 的 `avatar`（第三人称玩家角色）槽位已经随多人/第三人称模式一起移除。第一人称鱼竿/手、浮漂替换仍不在自动 manifest 内；鱼的 GLB 替换见下文「鱼模型」一节。
 
 ---
 
@@ -67,17 +67,44 @@
 }
 ```
 
-### manifest 字段（V0.2）
+### manifest 字段（V0.3）
 
 | 字段 | 适用 | 说明 |
 | --- | --- | --- |
-| `slot` | 必填 | **仅 `"spot"`**；其他值（包括旧的 `"avatar"`）会被忽略 |
-| `id` | `spot` 必填 | `dawn_pier`、`coral_bay`、`abyss_bay` 三选一 |
+| `slot` | 必填 | `"spot"`（整片钓场环境）或 `"fish"`（上钩鱼模型）；其他值会被忽略 |
+| `id` | `spot` 必填 | `spot`：`dawn_pier`、`coral_bay`、`abyss_bay` 三选一；`fish`：fishId（见下表）或 `*`（兜底） |
 | `file` | 必填 | 相对 manifest 所在目录的文件路径；建议纯 ASCII 文件名 |
 | `scale` | 可选 | 统一缩放，默认 `1` |
 | `position` | 可选 | `[x, y, z]`，默认 `[0, 0, 0]`；单位米 |
 | `rotationY` | 可选 | 绕 Y 轴旋转，单位弧度，默认 `0` |
 | `replacePlaceholder` | 可选 | 默认 `true`：加载成功后隐藏该钓场的占位环境；设为 `false` 则叠加显示 |
+| `animations` | `fish` 可选 | `{ "swim": "Swim", "jump": "Jump", "hook": "Hook" }`，按名称映射 GLB 动画；只填存在的即可 |
+
+### 鱼模型（`slot: "fish"`，V0.3）
+
+```json
+{
+  "slot": "fish",
+  "id": "bluefin_tuna",
+  "file": "fish-bluefin-tuna.glb",
+  "scale": 1,
+  "position": [0, 0, 0],
+  "rotationY": 0,
+  "animations": { "swim": "Swim", "jump": "Jump" }
+}
+```
+
+约定（与程序化占位鱼完全一致）：
+
+- **本地坐标**：模型最长边归一化为 1，几何中心在原点附近，**头朝 −Z、背朝 +Y**；游戏再按实际体长缩放（按 `weightGrams` 在体长 ±20% 内浮动）。
+- **静态或带动画都可以**：没有动画时由代码摆动尾鳍/胸鳍并做跃水、挣扎；有动画时优先播放 `swim`（匹配 `/swim|idle|turn/i` 或第一条），`jump`/`hook` 可留作后续扩展。
+- **失败回退**：文件缺失、解析失败或缺少 `id` 时只打印警告，该鱼种继续用程序化模型，不影响钓鱼流程。
+- **懒加载 + 缓存**：按 `id` 首次上钩时加载，之后复用模板（`SkeletonUtils.clone`），同一鱼种不会重复下载。
+- **`id: "*"`** 是所有鱼种的兜底模型；具体鱼种的条目优先。
+
+程序化鱼覆盖的 17 个 `fishId`（也是 manifest 里可用的 `id`）：
+
+`crucian`、`green_bass`、`orange_carp`、`moon_eel`、`amber_koi`、`star_koi`、`clown_damsel`、`blue_grouper`、`emerald_parrot`、`sunset_angel`、`coral_giant`、`glass_seahorse`、`lanternfish`、`silver_king`、`ghost_cod`、`bluefin_tuna`、`star_whale`。
 
 ### 当前替换行为与第一人称对齐
 

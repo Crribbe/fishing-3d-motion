@@ -50,6 +50,9 @@ fishing:
   cast-max-distance-meters: 18.0
 
 logging:
+  charset:
+    file: UTF-8
+    console: UTF-8
   level:
     root: INFO
     com.tideharbor.fishing: INFO

@@ -1,5 +1,14 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import {
+  buildBiteShadowFish,
+  buildProceduralFish,
+  finalizeFishVisual,
+  resolveFishLength,
+  type BuiltFishVisual,
+} from './fishModels';
+import type { Fish, Rarity } from './types';
 
 /**
  * V0.2 first-person harbor scene. The placeholder environments are still built from
@@ -73,7 +82,7 @@ interface MeshOptions {
 }
 
 interface ManifestModel {
-  slot: 'spot';
+  slot: 'spot' | 'fish';
   id?: string;
   file: string;
   scale?: number;
@@ -89,6 +98,57 @@ interface AssetManifest {
 type BobberMode = 'idle' | 'flying' | 'waiting' | 'bite' | 'fighting';
 type SpotPhase = 'idle' | 'casting' | 'bite' | 'fighting';
 
+interface LoadedFishAsset {
+  template: THREE.Group;
+  clips: THREE.AnimationClip[];
+  mouthLocalZ: number;
+  scaleMultiplier: number;
+}
+
+interface FishActor {
+  root: THREE.Group;
+  fish: Fish;
+  phase: 'hooked' | 'caught' | 'escaped';
+  phaseStartedAt: number;
+  targetX: number;
+  targetZ: number;
+  worldLength: number;
+  heroLength: number;
+  mouthLocalZ: number;
+  tail?: THREE.Object3D;
+  flapFins: THREE.Object3D[];
+  mixer: THREE.AnimationMixer | null;
+  leapStartedAt: number;
+  leapDuration: number;
+  leapHeight: number;
+  leapDirection: number;
+  leapIndex: number;
+  nextLeapAt: number;
+  catchStart: THREE.Vector3;
+  catchStartQuat: THREE.Quaternion;
+  catchStartScale: number;
+  escapeStart: THREE.Vector3;
+  usingCustom: boolean;
+}
+
+interface SplashActor {
+  points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
+  positions: Float32Array;
+  velocities: Float32Array;
+  ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  bornAt: number;
+  duration: number;
+}
+
+interface StruggleProfile {
+  amplitude: number;
+  leapMin: number;
+  leapMax: number;
+  speed: number;
+  leapBoost: number;
+  leapHeight: number;
+}
+
 const SPOT_IDS = ['dawn_pier', 'coral_bay', 'abyss_bay'] as const;
 const LOOK_SENSITIVITY = 0.0022;
 const YAW_LIMIT = 1.05;
@@ -96,6 +156,15 @@ const PITCH_MIN = -0.65;
 const PITCH_MAX = 0.22;
 const ROD_BASE_Y = -0.29;
 const ROD_BASE_X = -1.16;
+const CATCH_ANIMATION_SECONDS = 1.05;
+const RARITY_ORDER: Rarity[] = ['COMMON', 'UNCOMMON', 'RARE', 'EPIC', 'LEGENDARY'];
+const STRUGGLE_PROFILES: Record<Rarity, StruggleProfile> = {
+  COMMON: { amplitude: 0.0065, leapMin: 2.2, leapMax: 3.2, speed: 1.0, leapBoost: 0.65, leapHeight: 0.88 },
+  UNCOMMON: { amplitude: 0.0095, leapMin: 1.8, leapMax: 2.7, speed: 1.12, leapBoost: 0.85, leapHeight: 0.96 },
+  RARE: { amplitude: 0.0135, leapMin: 1.45, leapMax: 2.2, speed: 1.26, leapBoost: 1.02, leapHeight: 1.05 },
+  EPIC: { amplitude: 0.019, leapMin: 1.1, leapMax: 1.75, speed: 1.44, leapBoost: 1.2, leapHeight: 1.14 },
+  LEGENDARY: { amplitude: 0.027, leapMin: 0.8, leapMax: 1.35, speed: 1.66, leapBoost: 1.4, leapHeight: 1.24 },
+};
 
 const FIRST_PERSON_LAYOUTS: Record<string, FirstPersonLayout> = {
   dawn_pier: { eyeY: 2.25, eyeZ: -1.72, pitch: -0.22 },
@@ -169,6 +238,29 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
+/** Soft round sprite so splash droplets read as water, not as squares. */
+function createDropletTexture(): THREE.Texture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const context = canvas.getContext('2d');
+  if (!context) {
+    return null;
+  }
+  const gradient = context.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.45, 'rgba(233,253,255,0.92)');
+  gradient.addColorStop(1, 'rgba(233,253,255,0)');
+  context.fillStyle = gradient;
+  context.fillRect(0, 0, 64, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
 export class HarborScene {
   private readonly container: HTMLElement;
   private renderer!: THREE.WebGLRenderer;
@@ -213,6 +305,23 @@ export class HarborScene {
   private castMaxDistanceMeters = 18.0;
   private readonly tmpA = new THREE.Vector3();
   private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private fishAssets = new Map<string, LoadedFishAsset>();
+  private hookedFish: FishActor | null = null;
+  private biteShadow: BuiltFishVisual | null = null;
+  private biteShadowStartedAt = -10;
+  private splashes: SplashActor[] = [];
+  private shakeYaw = 0;
+  private shakePitch = 0;
+  private shakeRoll = 0;
+  private shakeAmplitude = 0;
+  private strugglePulse = 0;
+  private reducedMotion = false;
+  private escapingUntil = 0;
+  /** 0 at hook time, 1 when the fight is about to land: pulls the fish toward the rod. */
+  private fightPull = 0;
+  private splashTexture: THREE.Texture | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -247,6 +356,8 @@ export class HarborScene {
     this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.05, 220);
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
+    this.reducedMotion = typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     this.buildSkyAndSun();
     this.buildLights();
@@ -311,7 +422,7 @@ export class HarborScene {
     this.pitch = layout.pitch;
     this.camera.fov = 55;
     this.camera.position.set(0, layout.eyeY, layout.eyeZ);
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.applyCameraRotation();
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = width / Math.max(1, height);
@@ -325,7 +436,7 @@ export class HarborScene {
     }
     this.yaw = clamp(this.yaw - dx * LOOK_SENSITIVITY, -YAW_LIMIT, YAW_LIMIT);
     this.pitch = clamp(this.pitch - dy * LOOK_SENSITIVITY, PITCH_MIN, PITCH_MAX);
-    this.camera.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    this.applyCameraRotation();
     if (this.charging) {
       this.updateChargeMarker(this.chargePower);
     }
@@ -335,13 +446,42 @@ export class HarborScene {
     return { yaw: this.yaw, pitch: this.pitch };
   }
 
-  getDebugState(): { mode: string; bobberMode: BobberMode; charging: boolean; chargePower: number; reeling: boolean } {
+  getDebugState() {
+    const fish = this.hookedFish;
     return {
       mode: this.mode,
       bobberMode: this.bobberMode,
       charging: this.charging,
       chargePower: this.chargePower,
       reeling: this.reeling,
+      fish: fish ? {
+        fishId: fish.fish.fishId,
+        rarity: fish.fish.rarity,
+        phase: fish.phase,
+        usingCustom: fish.usingCustom,
+        worldLength: fish.worldLength,
+        position: fish.root.position.toArray(),
+      } : null,
+      biteShadowVisible: Boolean(this.biteShadow?.group.visible),
+      shake: {
+        yaw: this.shakeYaw,
+        pitch: this.shakePitch,
+        roll: this.shakeRoll,
+        amplitude: this.shakeAmplitude,
+        pulse: this.strugglePulse,
+        rarity: fish?.fish.rarity ?? null,
+        active: this.mode === 'spot' && this.bobberMode === 'fighting' && fish?.phase === 'hooked',
+      },
+    };
+  }
+
+  getStruggleProfiles(): Record<Rarity, StruggleProfile> {
+    return {
+      COMMON: { ...STRUGGLE_PROFILES.COMMON },
+      UNCOMMON: { ...STRUGGLE_PROFILES.UNCOMMON },
+      RARE: { ...STRUGGLE_PROFILES.RARE },
+      EPIC: { ...STRUGGLE_PROFILES.EPIC },
+      LEGENDARY: { ...STRUGGLE_PROFILES.LEGENDARY },
     };
   }
 
@@ -371,6 +511,11 @@ export class HarborScene {
    */
   releaseCast(power: number): THREE.Vector3 {
     const normalized = clamp(power, 0, 1);
+    this.clearHookedFish();
+    this.escapingUntil = 0;
+    if (this.biteShadow) {
+      this.biteShadow.group.visible = false;
+    }
     this.chargePower = normalized;
     this.charging = false;
     this.chargeMarker.visible = false;
@@ -391,22 +536,174 @@ export class HarborScene {
     this.reeling = reeling;
   }
 
+  /** Called on every FIGHT_TICK so the fish visibly comes closer while reeling. */
+  setFightProgress(progressPercent: number): void {
+    const target = clamp(progressPercent / 100, 0, 1);
+    // Ease toward the target so tick updates do not snap the fish around.
+    this.fightPull += (target - this.fightPull) * 0.22;
+  }
+
   setFishingPhase(phase: SpotPhase): void {
     if (this.mode !== 'spot') {
       return;
     }
+    const previous = this.bobberMode;
     if (phase === 'idle') {
+      // Let a just-triggered escape animation finish before clearing the water.
+      if (this.elapsed < this.escapingUntil) {
+        this.charging = false;
+        this.chargePower = 0;
+        this.bobberMode = 'idle';
+        this.bobber.visible = false;
+        this.fishLine.visible = false;
+        this.chargeMarker.visible = false;
+        if (this.biteShadow) {
+          this.biteShadow.group.visible = false;
+        }
+        return;
+      }
       this.resetCastVisuals();
       this.chargeMarker.visible = false;
     } else if (phase === 'bite') {
       this.bobberMode = 'bite';
       this.bobber.visible = true;
       this.fishLine.visible = true;
+      this.biteShadowStartedAt = this.elapsed;
+      if (previous !== 'bite') {
+        this.triggerSplash(this.bobberTarget, 0.55);
+      }
     } else if (phase === 'fighting') {
       this.bobberMode = 'fighting';
       this.bobber.visible = true;
       this.fishLine.visible = true;
+      if (this.biteShadow) {
+        this.biteShadow.group.visible = false;
+      }
     }
+  }
+
+  /** Called on FIGHT_START: reveals the species-correct fish and starts the hook jump. */
+  setHookedFish(fish: Fish): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    this.clearHookedFish();
+    if (this.biteShadow) {
+      this.biteShadow.group.visible = false;
+    }
+    this.fightPull = 0;
+    const rarity = fish.rarity;
+    const rarityIndex = Math.max(0, RARITY_ORDER.indexOf(rarity));
+    const customAsset = this.fishAssets.get(fish.fishId) ?? this.fishAssets.get('*');
+    const worldLength = resolveFishLength(fish.fishId, rarity, fish.weightGrams);
+    let visualGroup: THREE.Group;
+    let mouthLocalZ: number;
+    let tail: THREE.Object3D | undefined;
+    let flapFins: THREE.Object3D[] = [];
+    if (customAsset) {
+      visualGroup = cloneSkeleton(customAsset.template) as THREE.Group;
+      mouthLocalZ = customAsset.mouthLocalZ;
+    } else {
+      const built = buildProceduralFish(fish.fishId, rarity, fish.weightGrams);
+      visualGroup = built.group;
+      mouthLocalZ = built.mouthLocalZ;
+      tail = built.tail;
+      flapFins = built.flapFins ?? [];
+    }
+    const scaleMultiplier = customAsset?.scaleMultiplier ?? 1;
+    const root = new THREE.Group();
+    root.name = 'hooked-fish';
+    root.add(visualGroup);
+    root.scale.setScalar(worldLength);
+    root.position.set(this.bobberTarget.x, 0.12, this.bobberTarget.z);
+    this.scene.add(root);
+
+    let mixer: THREE.AnimationMixer | null = null;
+    if (customAsset && customAsset.clips.length > 0) {
+      mixer = new THREE.AnimationMixer(visualGroup);
+      const clip = customAsset.clips.find((candidate) => /swim|idle|turn/i.test(candidate.name)) ?? customAsset.clips[0];
+      try {
+        mixer.clipAction(clip).play();
+      } catch {
+        mixer = null;
+      }
+    }
+    this.hookedFish = {
+      root,
+      fish,
+      phase: 'hooked',
+      phaseStartedAt: this.elapsed,
+      targetX: this.bobberTarget.x,
+      targetZ: this.bobberTarget.z,
+      worldLength,
+      heroLength: clamp(worldLength * 0.55, 0.95, 1.7),
+      mouthLocalZ: mouthLocalZ * scaleMultiplier,
+      tail,
+      flapFins,
+      mixer,
+      leapStartedAt: -100,
+      leapDuration: 0.8,
+      leapHeight: 1,
+      leapDirection: 1,
+      leapIndex: 0,
+      nextLeapAt: this.elapsed + 1,
+      catchStart: root.position.clone(),
+      catchStartQuat: root.quaternion.clone(),
+      catchStartScale: root.scale.x,
+      escapeStart: root.position.clone(),
+      usingCustom: Boolean(customAsset),
+    };
+    this.strugglePulse = 0;
+    this.beginFishLeap(rarity, 1.06, 0.92);
+    this.triggerSplash(root.position, 1.15 + rarityIndex * 0.13);
+  }
+
+  /** Called on CAUGHT: lifts the fish toward the camera before the result dialog opens. */
+  beginCatchShow(fish: Fish): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    if (!this.hookedFish) {
+      this.setHookedFish(fish);
+    }
+    const actor = this.hookedFish;
+    if (!actor) {
+      return;
+    }
+    actor.phase = 'caught';
+    actor.phaseStartedAt = this.elapsed;
+    actor.catchStart.copy(actor.root.position);
+    actor.catchStartQuat.copy(actor.root.quaternion);
+    actor.catchStartScale = actor.root.scale.x;
+    actor.heroLength = clamp(actor.heroLength, 0.95, 1.7);
+    actor.nextLeapAt = Number.POSITIVE_INFINITY;
+    this.bobber.visible = false;
+    this.fishLine.visible = false;
+    this.charging = false;
+    this.chargeMarker.visible = false;
+    this.strugglePulse = 0;
+    this.triggerSplash(actor.catchStart, 1.25);
+  }
+
+  /** Called on ESCAPED: the fish thrashes free and dives before disappearing. */
+  playEscape(): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    const actor = this.hookedFish;
+    if (actor && actor.phase === 'hooked') {
+      actor.phase = 'escaped';
+      actor.phaseStartedAt = this.elapsed;
+      this.escapingUntil = this.elapsed + 0.62;
+      actor.escapeStart.copy(actor.root.position);
+      actor.nextLeapAt = Number.POSITIVE_INFINITY;
+      this.bobber.visible = false;
+      this.fishLine.visible = false;
+      this.strugglePulse = 0;
+      this.triggerSplash(actor.root.position, 1.0);
+      return;
+    }
+    this.setFishingPhase('idle');
   }
 
   requestPointerLock(): Promise<void> {
@@ -438,6 +735,16 @@ export class HarborScene {
       this.bobber.visible = false;
       this.fishLine.visible = false;
     }
+    this.clearSplashes();
+    this.clearHookedFish();
+    if (this.biteShadow) {
+      this.biteShadow.group.visible = false;
+    }
+    this.shakeYaw = 0;
+    this.shakePitch = 0;
+    this.shakeRoll = 0;
+    this.shakeAmplitude = 0;
+    this.strugglePulse = 0;
   }
 
   private applySpotVisibility(spotId: string): void {
@@ -980,6 +1287,13 @@ export class HarborScene {
     this.chargeMarker.add(ring, dot);
     this.chargeMarker.visible = false;
     this.scene.add(this.chargeMarker);
+
+    this.biteShadow = buildBiteShadowFish();
+    this.biteShadow.group.name = 'bite-shadow-fish';
+    this.biteShadow.group.scale.setScalar(1.35);
+    this.biteShadow.group.visible = false;
+    this.scene.add(this.biteShadow.group);
+    this.splashTexture = createDropletTexture();
   }
 
   private updateRodPose(delta: number): void {
@@ -1015,6 +1329,23 @@ export class HarborScene {
     if (this.bobberMode === 'idle') {
       this.bobber.visible = false;
       this.fishLine.visible = false;
+      return;
+    }
+    if (this.bobberMode === 'fighting' && this.hookedFish) {
+      if (this.hookedFish.phase === 'hooked') {
+        const tip = this.rodTip.getWorldPosition(this.tmpA);
+        const mouth = this.hookedFish.root.localToWorld(this.tmpB.set(0, 0, this.hookedFish.mouthLocalZ));
+        const positions = this.fishLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+        positions.setXYZ(0, tip.x, tip.y, tip.z);
+        positions.setXYZ(1, mouth.x, mouth.y, mouth.z);
+        positions.needsUpdate = true;
+        this.fishLine.visible = true;
+        this.bobber.visible = false;
+        this.fishLine.geometry.computeBoundingSphere();
+      } else {
+        this.bobber.visible = false;
+        this.fishLine.visible = false;
+      }
       return;
     }
     const time = this.elapsed;
@@ -1063,6 +1394,355 @@ export class HarborScene {
   }
 
   // -------------------------------------------------------------------
+  // V0.3 hooked fish, splashes, struggle camera shake
+  // -------------------------------------------------------------------
+
+  private applyCameraRotation(): void {
+    if (this.mode !== 'spot') {
+      return;
+    }
+    this.camera.rotation.set(
+      this.pitch + this.shakePitch,
+      this.yaw + this.shakeYaw,
+      this.shakeRoll,
+      'YXZ',
+    );
+  }
+
+  private clearHookedFish(): void {
+    const actor = this.hookedFish;
+    if (!actor) {
+      return;
+    }
+    actor.mixer?.stopAllAction();
+    this.scene.remove(actor.root);
+    if (!actor.usingCustom) {
+      // Procedural fish own their geometry; imported templates are shared and must stay.
+      actor.root.traverse((object) => {
+        if (object instanceof THREE.Mesh) {
+          object.geometry.dispose();
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          for (const material of materials) {
+            material.dispose();
+          }
+        }
+      });
+    }
+    this.hookedFish = null;
+  }
+
+  private beginFishLeap(rarity: Rarity, heightScale = 1, durationScale = 1): void {
+    const actor = this.hookedFish;
+    if (!actor || actor.phase !== 'hooked') {
+      return;
+    }
+    const profile = STRUGGLE_PROFILES[rarity];
+    const rarityIndex = Math.max(0, RARITY_ORDER.indexOf(rarity));
+    const horizontal = Math.hypot(
+      this.camera.position.x - actor.root.position.x,
+      this.camera.position.z - actor.root.position.z,
+    );
+    const baseHeight = clamp(horizontal * 0.125, 0.85, 2.25);
+    actor.leapStartedAt = this.elapsed;
+    actor.leapDuration = (0.72 + rarityIndex * 0.035) / durationScale;
+    actor.leapHeight = clamp(baseHeight * profile.leapHeight * heightScale, 0.6, 2.95);
+    actor.leapDirection = actor.leapIndex % 2 === 0 ? 1 : -1;
+    actor.leapIndex += 1;
+    const jitter = ((actor.leapIndex * 37) % 100) / 100;
+    actor.nextLeapAt = this.elapsed
+      + profile.leapMin
+      + (profile.leapMax - profile.leapMin) * jitter;
+    this.strugglePulse = Math.min(2.3, this.strugglePulse + profile.leapBoost);
+    this.triggerSplash(actor.root.position, 0.8 + rarityIndex * 0.14);
+  }
+
+  private updateHookedFish(delta: number): void {
+    const actor = this.hookedFish;
+    if (!actor) {
+      return;
+    }
+    actor.mixer?.update(delta);
+    const time = this.elapsed;
+    const rarity = actor.fish.rarity;
+    const profile = STRUGGLE_PROFILES[rarity];
+    const rarityIndex = Math.max(0, RARITY_ORDER.indexOf(rarity));
+
+    if (actor.phase === 'hooked') {
+      const sinceStart = time - actor.phaseStartedAt;
+      const kx = 2.25 * profile.speed;
+      const kz = 1.9 * profile.speed;
+      // Reeling shortens the line: the whole struggle slowly moves toward the angler.
+      const pull = this.fightPull;
+      const baseX = actor.targetX + (this.camera.position.x - actor.targetX) * pull * 0.70;
+      const baseZ = actor.targetZ + (this.camera.position.z - actor.targetZ) * pull * 0.70;
+      const ampX = (0.5 + rarityIndex * 0.06) * (1 - pull * 0.42);
+      const ampZ = (0.34 + rarityIndex * 0.04) * (1 - pull * 0.42);
+      let x = baseX + Math.sin(sinceStart * kx) * ampX;
+      let z = baseZ + Math.cos(sinceStart * kz) * ampZ;
+      let y = 0.14 + Math.sin(sinceStart * 3.1) * 0.035;
+      const dxdt = Math.cos(sinceStart * kx) * ampX * kx;
+      const dzdt = -Math.sin(sinceStart * kz) * ampZ * kz;
+      const sinceLeap = time - actor.leapStartedAt;
+      let pitch = 0;
+      if (sinceLeap >= 0 && sinceLeap < actor.leapDuration) {
+        const fraction = sinceLeap / actor.leapDuration;
+        y += Math.sin(fraction * Math.PI) * actor.leapHeight;
+        x += actor.leapDirection * (fraction - 0.5) * 1.05;
+        z += Math.sin(fraction * Math.PI) * 0.24;
+        pitch = Math.sin(fraction * Math.PI) * 0.52;
+      }
+      actor.root.position.set(x, y, z);
+      actor.root.rotation.set(
+        pitch,
+        Math.atan2(-dxdt, -dzdt),
+        Math.sin(sinceStart * 2.3) * 0.1,
+        'YXZ',
+      );
+      if (actor.tail) {
+        const beat = 9 + rarityIndex * 1.5 + (this.reeling ? 4.5 : 0);
+        actor.tail.rotation.y = Math.sin(time * beat + 1)
+          * (0.42 + rarityIndex * 0.06 + (this.reeling ? 0.12 : 0));
+      }
+      actor.flapFins.forEach((fin, index) => {
+        fin.rotation.x = Math.sin(time * (11 + rarityIndex) + index * 2) * 0.25;
+      });
+      if (time >= actor.nextLeapAt && sinceLeap >= actor.leapDuration) {
+        this.beginFishLeap(rarity);
+      }
+      return;
+    }
+
+    if (actor.phase === 'caught') {
+      const progress = clamp((time - actor.phaseStartedAt) / CATCH_ANIMATION_SECONDS, 0, 1);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      // Hold the catch just left of the screen center, at a comfortable portrait distance.
+      const heroLocal = this.tmpC.set(-0.22, 0.02, -2.95);
+      const heroWorld = heroLocal.clone().applyMatrix4(this.camera.matrixWorld);
+      this.tmpA.copy(actor.catchStart).lerp(heroWorld, eased);
+      this.tmpA.y += Math.sin(Math.PI * progress) * 0.38;
+      actor.root.position.copy(this.tmpA);
+      actor.root.scale.setScalar(
+        THREE.MathUtils.lerp(actor.catchStartScale, clamp(actor.heroLength, 0.95, 1.7), eased),
+      );
+      if (progress >= 1) {
+        actor.root.position.y += Math.sin(time * 3.2) * 0.025;
+        actor.root.position.x += Math.sin(time * 1.9) * 0.018;
+      }
+      this.tmpQuat.setFromEuler(new THREE.Euler(
+        0.04 * Math.sin(time * 2.2),
+        Math.PI / 2 + 0.07 * Math.sin(time * 1.7),
+        0.06 * Math.sin(time * 3.1),
+        'YXZ',
+      )).premultiply(this.camera.quaternion);
+      actor.root.quaternion.slerpQuaternions(actor.catchStartQuat, this.tmpQuat, eased);
+      if (actor.tail) {
+        actor.tail.rotation.y = Math.sin(time * (progress >= 1 ? 14 : 10)) * (progress >= 1 ? 0.48 : 0.25);
+      }
+      actor.flapFins.forEach((fin, index) => {
+        fin.rotation.x = Math.sin(time * 12 + index * 2) * 0.32;
+      });
+      return;
+    }
+
+    // Escaped: a short thrash-and-dive before the line returns to the rod.
+    const progress = clamp((time - actor.phaseStartedAt) / 0.55, 0, 1);
+    actor.root.position.set(
+      actor.escapeStart.x + Math.sin(progress * Math.PI) * 0.25,
+      actor.escapeStart.y - progress * 0.85,
+      actor.escapeStart.z - progress * 0.55,
+    );
+    actor.root.rotation.x += delta * 3.8;
+    actor.root.rotation.z += delta * 2.5;
+    if (progress >= 1) {
+      this.clearHookedFish();
+      this.bobberMode = 'idle';
+      this.bobber.visible = false;
+      this.fishLine.visible = false;
+    }
+  }
+
+  private updateBiteShadow(): void {
+    const shadow = this.biteShadow;
+    if (!shadow) {
+      return;
+    }
+    if (this.mode !== 'spot' || this.bobberMode !== 'bite') {
+      shadow.group.visible = false;
+      return;
+    }
+    const time = this.elapsed;
+    const sinX = Math.sin(time * 2.4);
+    const cosZ = Math.cos(time * 1.9);
+    shadow.group.visible = true;
+    shadow.group.position.set(
+      this.bobberTarget.x + sinX * 0.32,
+      0.085 + Math.abs(Math.sin(time * 4.6)) * 0.055,
+      this.bobberTarget.z + cosZ * 0.25,
+    );
+    shadow.group.rotation.set(
+      0.08 * Math.sin(time * 5.2),
+      Math.atan2(-Math.cos(time * 2.4) * 2.4 * 0.32, Math.sin(time * 1.9) * 1.9 * 0.25),
+      Math.sin(time * 4.1) * 0.12,
+      'YXZ',
+    );
+    shadow.group.scale.setScalar(1.35 + 0.06 * Math.sin(time * 3.1));
+    if (shadow.tail) {
+      shadow.tail.rotation.y = Math.sin(time * 8) * 0.6;
+    }
+    (shadow.flapFins ?? []).forEach((fin, index) => {
+      fin.rotation.x = Math.sin(time * 9 + index * 2) * 0.25;
+    });
+    void this.biteShadowStartedAt;
+  }
+
+  private updateCameraShake(delta: number): void {
+    const actor = this.hookedFish;
+    const active = this.mode === 'spot'
+      && this.bobberMode === 'fighting'
+      && actor?.phase === 'hooked';
+    this.strugglePulse = Math.max(0, this.strugglePulse - delta * 1.75);
+    if (!active || !actor) {
+      const decay = Math.exp(-delta * 16);
+      this.shakeYaw *= decay;
+      this.shakePitch *= decay;
+      this.shakeRoll *= decay;
+      this.shakeAmplitude = 0;
+      return;
+    }
+    const profile = STRUGGLE_PROFILES[actor.fish.rarity];
+    const time = this.elapsed;
+    const envelope = (0.34 + Math.min(2.3, this.strugglePulse) * 0.86) * (this.reeling ? 1.18 : 1);
+    const strength = profile.amplitude * envelope * (this.reducedMotion ? 0.32 : 1);
+    this.shakeAmplitude = strength;
+    this.shakeYaw = strength * (
+      Math.sin(time * 23.7 + 0.4) * 0.55
+      + Math.sin(time * 37.1 + 1.2) * 0.28
+      + Math.sin(time * 53.3) * 0.16
+    ) * 0.62;
+    this.shakePitch = strength * (
+      Math.sin(time * 27.1 + 1.5) * 0.50
+      + Math.sin(time * 31.7 + 0.3) * 0.33
+      + Math.sin(time * 47.9 + 2.2) * 0.16
+    ) * 0.78;
+    this.shakeRoll = strength * (
+      Math.sin(time * 13.9 + 2.0) * 0.48
+      + Math.sin(time * 29.3 + 0.7) * 0.22
+    ) * 0.34;
+  }
+
+  private triggerSplash(position: THREE.Vector3, strength = 1): void {
+    if (this.mode !== 'spot' || !this.scene) {
+      return;
+    }
+    const count = 20;
+    const positions = new Float32Array(count * 3);
+    const velocities = new Float32Array(count * 3);
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = Math.random() * 0.22;
+      positions[index * 3] = position.x + Math.cos(angle) * radius;
+      positions[index * 3 + 1] = 0.09;
+      positions[index * 3 + 2] = position.z + Math.sin(angle) * radius;
+      const outward = (0.45 + Math.random() * 0.9) * strength;
+      velocities[index * 3] = Math.cos(angle) * outward * 0.8;
+      velocities[index * 3 + 1] = (1.2 + Math.random() * 1.7) * Math.sqrt(strength);
+      velocities[index * 3 + 2] = Math.sin(angle) * outward * 0.8;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const points = new THREE.Points(geometry, new THREE.PointsMaterial({
+      color: '#e7fdff',
+      size: 0.07 + Math.min(0.05, strength * 0.025),
+      map: this.splashTexture ?? null,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      toneMapped: false,
+    }));
+    points.frustumCulled = false;
+    this.scene.add(points);
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.18, 0.25, 28),
+      new THREE.MeshBasicMaterial({
+        color: '#d3fbff',
+        transparent: true,
+        opacity: 0.62,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        toneMapped: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(position.x, 0.04, position.z);
+    this.scene.add(ring);
+    this.splashes.push({
+      points,
+      positions,
+      velocities,
+      ring,
+      bornAt: this.elapsed,
+      duration: 0.85,
+    });
+    if (this.splashes.length > 10) {
+      const oldest = this.splashes.shift();
+      if (oldest) {
+        this.disposeSplash(oldest);
+      }
+    }
+  }
+
+  private disposeSplash(splash: SplashActor): void {
+    splash.points.removeFromParent();
+    splash.points.geometry.dispose();
+    splash.points.material.dispose();
+    splash.ring.removeFromParent();
+    splash.ring.geometry.dispose();
+    splash.ring.material.dispose();
+  }
+
+  private clearSplashes(): void {
+    for (const splash of this.splashes) {
+      this.disposeSplash(splash);
+    }
+    this.splashes = [];
+  }
+
+  private updateSplashes(delta: number): void {
+    if (this.splashes.length === 0) {
+      return;
+    }
+    const gravity = 5.2;
+    for (let index = this.splashes.length - 1; index >= 0; index -= 1) {
+      const splash = this.splashes[index];
+      const progress = (this.elapsed - splash.bornAt) / splash.duration;
+      if (progress >= 1) {
+        this.disposeSplash(splash);
+        this.splashes.splice(index, 1);
+        continue;
+      }
+      const attribute = splash.points.geometry.getAttribute('position') as THREE.BufferAttribute;
+      for (let particle = 0; particle < splash.positions.length / 3; particle += 1) {
+        const base = particle * 3;
+        splash.velocities[base + 1] -= gravity * delta;
+        splash.positions[base] += splash.velocities[base] * delta;
+        splash.positions[base + 1] += splash.velocities[base + 1] * delta;
+        splash.positions[base + 2] += splash.velocities[base + 2] * delta;
+        if (splash.positions[base + 1] < 0.035 && splash.velocities[base + 1] < 0) {
+          splash.positions[base + 1] = 0.035;
+          splash.velocities[base] *= 0.25;
+          splash.velocities[base + 1] *= -0.25;
+          splash.velocities[base + 2] *= 0.25;
+        }
+        attribute.setXYZ(particle, splash.positions[base], splash.positions[base + 1], splash.positions[base + 2]);
+      }
+      attribute.needsUpdate = true;
+      splash.points.material.opacity = 0.95 * (1 - progress);
+      splash.ring.scale.setScalar(1 + progress * 3.2);
+      splash.ring.material.opacity = 0.62 * (1 - progress);
+    }
+  }
+
+  // -------------------------------------------------------------------
   // Optional MiniMax GLB replacement via manifest (whole spot environments)
   // -------------------------------------------------------------------
 
@@ -1080,16 +1760,20 @@ export class HarborScene {
       }
       const loader = new GLTFLoader();
       for (const entry of models) {
-        if (!entry.file || entry.slot !== 'spot') {
+        if (!entry.file) {
           continue;
         }
         const url = new URL(entry.file, manifestUrl).toString();
-        loader.load(
-          url,
-          (gltf) => this.applyCustomModel(entry, gltf.scene),
-          undefined,
-          (error) => console.warn(`自定义模型加载失败，将保留占位体：${entry.file}`, error),
-        );
+        if (entry.slot === 'spot') {
+          loader.load(
+            url,
+            (gltf) => this.applyCustomModel(entry, gltf.scene),
+            undefined,
+            (error) => console.warn(`自定义模型加载失败，将保留占位体：${entry.file}`, error),
+          );
+        } else if (entry.slot === 'fish') {
+          this.loadFishAsset(entry, url, loader);
+        }
       }
     } catch (error) {
       // A missing manifest is the normal placeholder-mode path; nothing should break.
@@ -1108,6 +1792,39 @@ export class HarborScene {
     model.rotation.y = entry.rotationY ?? 0;
     environment.custom.add(model);
     environment.placeholder.visible = entry.replacePlaceholder === false;
+  }
+
+  /**
+   * A fish replacement is normalized to the same unit-length contract as the
+   * procedural fish; it can be static or carry Swim / Jump / Hook clips.
+   * A manifest entry with id "*" is used as the fallback for any fish without
+   * a species-specific model.
+   */
+  private loadFishAsset(entry: ManifestModel, url: string, loader: GLTFLoader): void {
+    if (!entry.id) {
+      console.warn(`自定义鱼模型缺少 id：${entry.file}`);
+      return;
+    }
+    loader.load(
+      url,
+      (gltf) => {
+        const finalized = finalizeFishVisual(gltf.scene);
+        const template = new THREE.Group();
+        template.name = `fish-template:${entry.id}`;
+        template.add(finalized.group);
+        template.scale.setScalar(entry.scale ?? 1);
+        template.rotation.y = entry.rotationY ?? 0;
+        template.position.set(...(entry.position ?? [0, 0, 0]));
+        this.fishAssets.set(entry.id as string, {
+          template,
+          clips: gltf.animations ?? [],
+          mouthLocalZ: finalized.mouthLocalZ,
+          scaleMultiplier: entry.scale ?? 1,
+        });
+      },
+      undefined,
+      (error) => console.warn(`自定义鱼模型加载失败，将回退到程序化鱼：${entry.file}`, error),
+    );
   }
 
   // -------------------------------------------------------------------
@@ -1141,8 +1858,14 @@ export class HarborScene {
     this.updateJumpers(this.elapsed);
 
     if (this.mode === 'spot') {
+      this.updateCameraShake(delta);
+      this.applyCameraRotation();
+      this.camera.updateMatrixWorld();
+      this.updateHookedFish(delta);
+      this.updateBiteShadow();
       this.updateRodPose(delta);
       this.updateBobberAndLine();
+      this.updateSplashes(delta);
       if (this.charging) {
         const scale = 1 + this.chargePower * 0.28 + Math.sin(this.elapsed * 5) * 0.035;
         this.chargeMarker.scale.setScalar(scale);

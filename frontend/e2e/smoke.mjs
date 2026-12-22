@@ -212,6 +212,112 @@ async function tooSoftSwing(page, anchor) {
   await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 5000 });
 }
 
+/**
+ * V0.3 swing timing: the gauge stops at the far point and recoils once. The release
+ * value — not the peak — decides the cast, so the top "sweet window" must be the
+ * strongest moment. Also checks that the view still turns while swinging, at roughly
+ * the calmer swing sensitivity.
+ */
+async function swingTimingAndLook(page, anchor) {
+  await waitIdleReady(page, 12_000);
+
+  // --- the view follows the mouse during the swing, at ~55% of the normal rate ---
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.waitForTimeout(60);
+  const lookBefore = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  await page.mouse.move(anchor.x + 100, anchor.y, { steps: 5 });
+  await page.waitForTimeout(120);
+  const lookAfter = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  const freeYawDelta = Math.abs(lookAfter.yaw - lookBefore.yaw);
+  await page.mouse.move(anchor.x, anchor.y, { steps: 6 });
+  await page.waitForTimeout(120);
+
+  await page.mouse.down();
+  const swingBefore = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  await page.mouse.move(anchor.x + 100, anchor.y, { steps: 5 });
+  await page.waitForTimeout(120);
+  const swingAfter = await page.evaluate(() => window.__tideHarbor.getViewAngles());
+  const swingYawDelta = Math.abs(swingAfter.yaw - swingBefore.yaw);
+  const sensitivity = await page.evaluate(() => window.__tideHarbor.getFishingState().swingSensitivityRatio);
+  assert(sensitivity > 0.5 && sensitivity < 0.6, `swing look sensitivity is configured at ${Math.round(sensitivity * 100)}%`);
+  assert(swingYawDelta > 0.01, 'the view still turns while the rod is being swung');
+  const ratio = swingYawDelta / Math.max(freeYawDelta, 0.0001);
+  assert(ratio > 0.4 && ratio < 0.75, `swinging turns the view at about ${Math.round(ratio * 100)}% of the normal rate`);
+  await page.mouse.up();
+  await page.waitForFunction(() => window.__tideHarbor.getFishingState().phase !== 'IDLE' || !window.__tideHarbor.getFishingState().gesture, null, { timeout: 5000 });
+  await waitIdleReady(page, 14_000);
+
+  // --- the gauge recoils after the far point and can no longer be charged ---
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.mouse.down();
+  await page.mouse.move(anchor.x + 330, anchor.y, { steps: 12 });
+  await page.waitForTimeout(60);
+  const atTop = await debugState(page);
+  assert(atTop.gesturePhase === 'recoil', 'reaching the far point starts the automatic recoil instead of looping');
+  const peakPower = atTop.gesture?.power ?? 0;
+  await page.waitForTimeout(420);
+  const recoiled = await debugState(page);
+  assert(recoiled.gesturePhase === 'recoil', 'the recoil phase stays active while the gauge falls back');
+  assert(recoiled.gesture.power < peakPower - 0.1, `the gauge falls back after the peak (${Math.round(peakPower * 100)}% → ${Math.round(recoiled.gesture.power * 100)}%)`);
+  await screenshot(page, 'charging-recoil.png');
+  await page.mouse.up();
+  await waitPhase(page, 'CASTING', 6000);
+  const recoilCast = await debugState(page);
+  const recoilPower = recoilCast.lastCast?.powerPermille ?? 0;
+  await waitIdleReady(page, 16_000);
+
+  // --- releasing in the sweet window must beat releasing mid-recoil ---
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.mouse.down();
+  await page.mouse.move(anchor.x + 330, anchor.y, { steps: 12 });
+  await page.waitForTimeout(30);
+  const sweet = await debugState(page);
+  assert(sweet.sweetWindow === true, 'releasing right at the far point lands inside the sweet window');
+  await page.mouse.up();
+  await waitPhase(page, 'CASTING', 6000);
+  const sweetCast = await debugState(page);
+  const sweetPower = sweetCast.lastCast?.powerPermille ?? 0;
+  assert(sweetPower >= 900, `a sweet-window release keeps almost the full power (${sweetPower}‰)`);
+  assert(sweetPower > recoilPower, `sweet-window power (${sweetPower}‰) beats a late-release recoil cast (${recoilPower}‰)`);
+  await waitIdleReady(page, 16_000);
+
+  // --- holding too long voids the swing and asks for another try ---
+  await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
+  await page.mouse.down();
+  await page.mouse.move(anchor.x + 330, anchor.y, { steps: 10 });
+  await page.waitForFunction(() => {
+    const state = window.__tideHarbor.getFishingState();
+    return state.gesture === null && state.phase === 'IDLE';
+  }, null, { timeout: 5000 });
+  await page.mouse.up();
+  const voidedDiagnostics = await page.evaluate(() => ({
+    toasts: [...document.querySelectorAll('.toast')].map((node) => node.textContent),
+    fishing: window.__tideHarbor.getFishingState(),
+  }));
+  if (!voidedDiagnostics.toasts.some((text) => (text ?? '').includes('最佳时机'))) {
+    console.log('  · voided swing diagnostics', JSON.stringify(voidedDiagnostics));
+  }
+  assert(voidedDiagnostics.toasts.some((text) => (text ?? '').includes('最佳时机')),
+    'letting the recoil fall below the minimum warns about the missed timing window');
+  const voided = await debugState(page);
+  assert(voided.phase === 'IDLE' && voided.lastCast === null, 'letting the recoil fall below the minimum voids the swing without spending a cast');
+  await page.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 5000 });
+}
+
+/** V0.3: the hooked fish is a real 3D model that leaps, fights and shakes the view. */
+async function assertHookedFishPresentation(page, rarity) {
+  const scene = await page.evaluate(() => window.__tideHarbor.getSceneState());
+  assert(Boolean(scene.fish), 'a 3D fish appears when the fight starts');
+  assert(typeof scene.fish.fishId === 'string' && scene.fish.fishId.length > 0, `the hooked fish carries its species id (${scene.fish?.fishId})`);
+  assert(scene.fish.phase === 'hooked', 'the fish is attached to the line during the fight');
+  assert(scene.fish.worldLength > 0.4, `the fish is scaled to a visible size (${scene.fish.worldLength.toFixed(2)} m)`);
+  assert(scene.shake.active === true && scene.shake.amplitude > 0, `the fight shakes the camera (amplitude ${scene.shake.amplitude.toFixed(4)})`);
+  assert(scene.shake.rarity === rarity, `the shake intensity follows the fish rarity (${rarity})`);
+  const profiles = await page.evaluate(() => window.__tideHarbor.getStruggleProfiles());
+  assert(profiles.COMMON.amplitude < profiles.RARE.amplitude && profiles.RARE.amplitude < profiles.LEGENDARY.amplitude,
+    'rarer fish shake the view harder');
+}
+
 async function playCatch(page, anchor, dx, dy, options = {}) {
   await waitIdleReady(page, 12_000);
   await page.mouse.move(anchor.x, anchor.y, { steps: 2 });
@@ -239,6 +345,14 @@ async function playCatch(page, anchor, dx, dy, options = {}) {
   await page.mouse.down();
   await page.mouse.up();
   await waitPhase(page, 'FIGHTING', 5000);
+  if (options.assertFish) {
+    const scene = await page.evaluate(() => window.__tideHarbor.getSceneState());
+    await assertHookedFishPresentation(page, scene.fish?.rarity);
+  }
+  if (options.screenshotFish) {
+    await page.waitForTimeout(320);
+    await screenshot(page, options.screenshotFish);
+  }
   if (options.screenshotFight) {
     await page.waitForTimeout(260);
     await screenshot(page, options.screenshotFight);
@@ -252,8 +366,9 @@ async function playCatch(page, anchor, dx, dy, options = {}) {
         phase: window.__tideHarbor.getFishingState().phase,
         tension: Number.parseFloat(document.querySelector('#tension-value')?.textContent ?? '100'),
         catchModal: Boolean(document.querySelector('.catch-modal')),
+        cinematic: window.__tideHarbor.getFishingState().cinematic,
       }));
-      if (status.catchModal || status.phase !== 'FIGHTING') {
+      if (status.catchModal || status.cinematic || status.phase !== 'FIGHTING') {
         break;
       }
       if (!holding && status.tension <= 44) {
@@ -272,7 +387,23 @@ async function playCatch(page, anchor, dx, dy, options = {}) {
   }
 
   if ((await page.locator('.catch-modal').count()) === 0) {
-    return null;
+    const cinematic = await page.evaluate(() => window.__tideHarbor.getFishingState().cinematic);
+    if (!cinematic) {
+      return null;
+    }
+    // V0.3: the fish is lifted out of the water for ~1.2 s before the summary card.
+    await page.waitForTimeout(420);
+    const presentation = await page.evaluate(() => ({
+      cinematic: window.__tideHarbor.getFishingState().cinematic,
+      fish: window.__tideHarbor.getSceneState().fish,
+      hudHidden: document.body.classList.contains('is-cinematic'),
+    }));
+    assert(presentation.fish?.phase === 'caught', 'the landed fish is shown in the catch cinematic');
+    assert(presentation.hudHidden, 'the fishing HUD steps aside while the catch is presented');
+    if (options.screenshotCinematic) {
+      await screenshot(page, options.screenshotCinematic);
+    }
+    await page.waitForFunction(() => Boolean(document.querySelector('.catch-modal')), null, { timeout: 6000 });
   }
   await page.waitForFunction(() => !document.pointerLockElement, null, { timeout: 3000 });
   await page.waitForTimeout(380);
@@ -306,7 +437,7 @@ async function closeCatchModal(page) {
 }
 
 async function main() {
-  console.log(`Tide Harbor V0.2 first-person browser smoke → ${baseUrl}`);
+  console.log(`Tide Harbor V0.3 first-person browser smoke → ${baseUrl}`);
   console.log(`Accounts: ${aliceName} (Alice) / ${bobName} (Bob)`);
   console.log(`Screenshots: ${screenshotDir}`);
   const browser = await chromium.launch({
@@ -332,7 +463,7 @@ async function main() {
     assert(bobBefore.pointerLocked === true, 'clicking “进入第一视角” immediately locks the mouse for Bob');
     assert((await bob.locator('#reticle').isVisible()), 'the crosshair appears in first-person mode');
     await lookAroundAndBack(bob, bobAnchor);
-    const bobCatch = await catchUntilSuccess(bob, bobAnchor, 160, -65);
+    const bobCatch = await catchUntilSuccess(bob, bobAnchor, 160, -65, { assertFish: true });
     assert(Boolean(bobCatch?.fishName), `Bob lands a fish in first person (${bobCatch?.fishName}, ${bobCatch?.castInfo})`);
     await closeCatchModal(bob);
     await bob.locator('#btn-logout').click();
@@ -364,12 +495,23 @@ async function main() {
     assert(await alice.locator('#room-sidebar').count() === 0 && await alice.locator('#tide-widget').count() === 0 && await alice.locator('#chat-input').count() === 0,
       'no live room, shared tide meter or chat UI exists in V0.2');
 
-    await alice.waitForFunction((name) => document.querySelector('#lobby-aside')?.textContent?.includes(name), bobName, { timeout: 6000 });
+    await alice.waitForFunction(() => (document.querySelector('#lobby-aside')?.textContent ?? '').includes('图鉴'), null, { timeout: 6000 });
     let lobbyText = normalize(await alice.locator('#lobby-aside').innerText());
-    assert(lobbyText.includes(bobName), 'Alice sees offline Bob in the fellow-angler preview');
-    assert(/用时 (?!00:00:00)\d{2}:\d{2}:\d{2}/.test(lobbyText), 'Bob’s persisted game time is visible to Alice');
-    assert(lobbyText.includes('图鉴 1/17') && lobbyText.includes('1 条'), 'Bob’s fish collection and catch progress are visible to Alice');
+    assert(/用时 (?!00:00:00)\d{2}:\d{2}:\d{2}/.test(lobbyText), 'the lobby shows other anglers’ persisted play time');
+    assert(lobbyText.includes('图鉴'), 'the fellow-angler preview shows catalogue progress');
     await screenshot(alice, 'lobby.png');
+
+    // The preview only holds the three busiest anglers, so Bob is looked up in the
+    // full directory (older test accounts may rank above him on a reused database).
+    await alice.locator('#btn-anglers').click();
+    await alice.waitForSelector('.anglers-modal', { timeout: 6000 });
+    await alice.waitForFunction((name) => document.querySelector('.anglers-modal')?.textContent?.includes(name), bobName, { timeout: 6000 });
+    const directoryText = normalize(await alice.locator('.anglers-modal').innerText());
+    assert(directoryText.includes(bobName), 'Alice finds offline Bob in the angler directory');
+    assert(directoryText.includes('图鉴 1/17') && directoryText.includes('1 条'), 'Bob’s fish collection and catch progress are visible to Alice');
+    await screenshot(alice, 'anglers.png');
+    await alice.locator('.anglers-modal [data-action="close-modal"]').first().click();
+    await alice.waitForFunction(() => !document.querySelector('.anglers-modal'), null, { timeout: 4000 });
 
     await alice.reload({ waitUntil: 'domcontentloaded' });
     await alice.waitForSelector('#game-shell:not(.is-hidden)', { timeout: 15_000 });
@@ -409,12 +551,19 @@ async function main() {
     assert(await alice.locator('#pointer-capture').isHidden(), 'the overlay disappears while playing');
     await lookAroundAndBack(alice, anchor);
     await tooSoftSwing(alice, anchor);
+    await swingTimingAndLook(alice, anchor);
+    if (!(await alice.evaluate(() => Boolean(document.pointerLockElement)))) {
+      anchor = await lockPointer(alice, true);
+    }
 
     const firstCatch = await catchUntilSuccess(alice, anchor, 140, -60, {
       screenshotCharge: 'charging.png',
       screenshotCast: 'casting.png',
+      screenshotFish: 'fish-hooked.png',
       screenshotFight: 'fight.png',
+      screenshotCinematic: 'catch-cinematic.png',
       screenshotCatch: 'catch.png',
+      assertFish: true,
     });
     assert(Boolean(firstCatch?.fishName), `Alice catches her first fish in first person (${firstCatch?.fishName}, ${firstCatch?.castInfo})`);
     assert(/^远投 \d+(\.\d+)? 米 · 远投稀有加成 \+\d+%$/.test(firstCatch.castInfo), 'the catch dialog reports cast distance and ranged rarity bonus');
@@ -511,7 +660,8 @@ async function main() {
     assert(clockSeconds(playTimeAfterLogin) >= clockSeconds(playTimeBeforeLogout) && clockSeconds(playTimeBeforeLogout) > 0,
       `game time persists and never resets (${playTimeBeforeLogout} → ${playTimeAfterLogin})`);
     assert((await alice.locator('.loadout-rows').innerText()).includes('鲜虾秘饵'), 'the equipped bait persists in the next session');
-    assert((normalize(await alice.locator('#lobby-aside').innerText())).includes(bobName), 'offline Bob is still visible after Alice logs back in');
+    const lobbyAsideText = normalize(await alice.locator('#lobby-aside').innerText());
+    assert(/用时 \d{2}:\d{2}:\d{2}/.test(lobbyAsideText), 'the fellow-angler preview still lists other anglers after Alice logs back in');
     await alice.waitForFunction(() => document.querySelectorAll('.toast').length === 0, null, { timeout: 5000 });
     await screenshot(alice, 'lobby-return.png');
     await alice.locator('#btn-logout').click();
@@ -525,7 +675,8 @@ async function main() {
     await loginAccount(mobile, aliceName);
     const mobileOverflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert(mobileOverflow <= 1, `mobile lobby has no horizontal overflow (${mobileOverflow}px)`);
-    assert((normalize(await mobile.locator('#lobby-aside').innerText())).includes(bobName), 'mobile lobby also shows other anglers’ progress');
+    await mobile.waitForFunction(() => (document.querySelector('#lobby-aside')?.textContent ?? '').includes('图鉴'), null, { timeout: 6000 });
+    assert((normalize(await mobile.locator('#lobby-aside').innerText())).includes('图鉴'), 'mobile lobby also shows other anglers’ progress');
     await mobile.waitForTimeout(350);
     await screenshot(mobile, 'mobile-lobby.png');
     await mobileContext.close();
@@ -585,7 +736,7 @@ async function main() {
     if (browserErrors.length > 0) {
       throw new Error(`Browser reported errors:\n${browserErrors.join('\n')}`);
     }
-    console.log('\nALL V0.2 BROWSER CHECKS PASSED');
+  console.log('\nALL V0.3 BROWSER CHECKS PASSED');
     console.log(`Result: ${catches} catches by Alice, coins ${coinsBeforeBuy} → ${coinsAfterPurchase}, medium power ${firstCatch.lastCast.powerPermille}‰ → full power ${fullCast.lastCast.powerPermille}‰ (${firstCatch.lastCast.distanceMeters.toFixed(2)} m → ${fullCast.lastCast.distanceMeters.toFixed(2)} m).`);
     console.log(`Bob (offline in directory): ${bobCatch.fishName} · ${bobCatch.castInfo}`);
   } finally {
@@ -598,7 +749,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\nV0.2 BROWSER SMOKE FAILED');
+  console.error('\nV0.3 BROWSER SMOKE FAILED');
   console.error(error);
   if (browserErrors.length > 0) {
     console.error('Collected browser errors:\n' + browserErrors.join('\n'));

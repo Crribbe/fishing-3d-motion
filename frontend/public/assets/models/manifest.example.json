@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "models": [
+    {
+      "slot": "spot",
+      "id": "dawn_pier",
+      "file": "env-dawn-pier.glb",
+      "scale": 1,
+      "position": [0, 0, 0],
+      "rotationY": 0,
+      "replacePlaceholder": true
+    },
+    {
+      "slot": "fish",
+      "id": "bluefin_tuna",
+      "file": "fish-bluefin-tuna.glb",
+      "scale": 1,
+      "position": [0, 0, 0],
+      "rotationY": 0,
+      "animations": {
+        "swim": "Swim",
+        "jump": "Jump"
+      }
+    },
+    {
+      "slot": "fish",
+      "id": "*",
+      "file": "fish-fallback.glb",
+      "scale": 1
+    }
+  ]
+}

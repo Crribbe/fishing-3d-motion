@@ -46,24 +46,23 @@ if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force 
 if (Test-Path -LiteralPath $hashPath) { Remove-Item -LiteralPath $hashPath -Force }
 
 Write-Host "Using jpackage: $jpackage"
-Write-Host 'Building Windows app-image (bundled Java 21 runtime)...'
+Write-Host 'Building Windows app-image (bundled Java 21 runtime, windowed launcher)...'
 $jpackageArgs = @(
     '--type', 'app-image',
     '--name', 'TideHarbor',
-    '--app-version', '0.2.0',
+    '--app-version', '0.3.0',
     '--vendor', 'Tide Harbor',
-    '--description', 'Tide Harbor V0.2 - first-person single-player fishing',
+    '--description', 'Tide Harbor V0.3 - first-person single-player fishing',
     '--input', $inputDir,
     '--main-jar', 'tide-harbor-0.1.0.jar',
     '--main-class', 'org.springframework.boot.loader.launch.JarLauncher',
     '--icon', $icon,
     '--java-options', '-Dfile.encoding=UTF-8',
-    '--java-options', '-Dfishing.open-browser=true',
-    # Keep JVM/Tomcat temp files inside the writable app-image folder. This avoids
-    # environment-specific AccessDenied errors when a sandboxed launcher cannot use
-    # the Windows user temp directory.
-    '--java-options', '-Djava.io.tmpdir=$APPDIR',
-    '--win-console',
+    # Desktop window mode: the game opens in its own chromeless Edge/Chrome window
+    # (no address bar, no tabs) instead of a browser tab.
+    '--java-options', '-Dfishing.desktop.enabled=true',
+    '--java-options', '-Dfishing.open-browser=false',
+    '--java-options', '-Djava.awt.headless=false',
     '--dest', $releaseDir
 )
 & $jpackage @jpackageArgs
@@ -76,15 +75,18 @@ if (-not (Test-Path -LiteralPath $exe)) {
     throw "jpackage finished but $exe was not created."
 }
 
+New-Item -ItemType Directory -Path (Join-Path $appDir 'temp') -Force | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-Windows.txt') -Destination (Join-Path $appDir 'README-Windows.txt')
 $commit = ''
 try { $commit = (& git -C $root rev-parse --short HEAD 2>$null | Select-Object -First 1) } catch { }
 $versionText = @(
-    'Tide Harbor V0.2 - Windows app-image',
+    'Tide Harbor V0.3 - Windows app-image',
     "Built: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
     "Source commit: $commit",
     'Bundled runtime: Java 21 (jpackage)',
-    'Requires: local MySQL 8 service / fishing_game database'
+    'Window: Microsoft Edge / Google Chrome application mode (no address bar)',
+    'Requires: local MySQL 8 service / fishing_game database',
+    'Logs: %LOCALAPPDATA%\TideHarbor\logs\tide-harbor.log'
 )
 Set-Content -LiteralPath (Join-Path $appDir 'VERSION.txt') -Value $versionText -Encoding UTF8
 

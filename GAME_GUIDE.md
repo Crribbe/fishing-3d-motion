@@ -1,6 +1,6 @@
 # 潮汐渔港 · Tide Harbor
 
-> **V0.2 第一人称远投版** — 把鼠标变成鱼竿，把竿甩进更远的海。
+> **V0.3 上钩演出版** — 把鼠标变成鱼竿，抓准回收窗口甩得更远；鱼会跃出水面、拉扯鱼线，并把镜头拽得发抖。
 > 单人第一人称 3D 休闲钓鱼；其他渔夫的进度通过**异步渔夫名录**查看，**没有房间、实时在线、聊天或共享鱼潮**。
 
 ![第一人称垂钓：挥竿入水后的抛投画面](docs/screenshots/casting.png)
@@ -13,14 +13,18 @@
 
 ## 1. 这一版变了什么
 
-| 方向 | V0.2 的做法 |
+| 方向 | V0.3 的做法 |
 | --- | --- |
 | 视角 | 在大厅点击「进入第一视角」即自动尝试通过浏览器 **Pointer Lock** 锁定鼠标，无需再点第二次；鼠标移动直接控制第一人称相机环顾（yaw / pitch）。若浏览器拒绝锁定，会自动切换为**兼容模式**（光标可见、仍可移动鼠标环顾与按住左键拖动甩竿），不会卡在入口。场景里有右手鱼竿、握把/绕线轮、浮漂与吊线。 |
 | 单人体验 | 删除房间、房间人数、实时玩家列表、聊天、直播动态、共享潮汐能量、黄金鱼潮和三榜排行榜。WebSocket 现在只承载**当前登录账号自己的**钓鱼状态。 |
-| 甩竿 | 空闲时**按住鼠标左键并移动鼠标**蓄力：累计挥动路径的最大位移越大，竿越向后扬，落点标记越远，HUD 的甩竿幅度、预计落点和稀有加成越高。松开左键完成抛投。 |
+| 甩竿 | 空闲时**按住鼠标左键并移动鼠标**甩出：幅度到 100% 后**自动回摆一次**（约 1.6 秒），顶部 90%–100% 是绿色**最佳释放窗口**，用松开左键那一刻的力度决定远近；回落到 12% 以下仍未松手则本次作废。甩竿过程中视野仍跟随鼠标（灵敏度 55%），落点方向由此决定。 |
 | 远投加成 | 服务器根据 `powerPermille` 计算：`castRarityBonus = powerPermille / 1000 × 0.80`；落点距离线性映射到 `5.0 m – 18.0 m`。动作越大 → 越远 + 稀有鱼相对权重越高。 |
 | 其他玩家 | 登录后可通过「渔夫名录」查看**所有账号**的持久化档案：用户名、等级、游戏用时、累计渔获、最大重量、图鉴进度、解锁海域、当前三件装备。离线玩家也在。 |
 | 节奏 | 咬钩、提竿、收线/泄力规则保留；收线改为**按住左键收线、松开泄力**，更符合第一人称直觉。 |
+| 鱼与动画 | 17 种鱼各有**程序化低多边形 3D 模型**（体型/配色/鳍尾/花纹/大小不同）。BITE 时水下出现鱼影与水花（不剧透鱼种）；提竿后鱼跃出水面、鱼线连到竿尖、按稀有度周期性跃水与摆尾；成功时先把鱼举到镜头前约 1.2 秒再弹结算卡；脱钩则挣扎入水消失。 |
+| 镜头挣扎 | 拉锯时叠加独立的“镜头挣扎层”，只晃动画面、不改实际 yaw/pitch 与操控灵敏度。幅度/频率随稀有度递增（普通 0.55× → 传说 1.8×），收线与跃水时更明显，出水面/脱钩/暂停/弹窗立刻停止。`prefers-reduced-motion` 下自动减弱。 |
+| 自定义鱼模型 | `assets/models/manifest.json` 新增 `slot: "fish"`：按 `id`(=fishId) 指定 GLB，可带 `scale`/`position`/`rotationY`；有则替换、加载失败回退程序化鱼。`id: "*"` 作为兜底模型。 |
+| 桌面窗口 | EXE 不再打开浏览器：双击后在**没有地址栏/标签页**的独立窗口中直接进入游戏，关闭窗口即停止后台服务。 |
 | 其他 | 认证、金币、购买/装备、游戏用时、渔获结算、移动端大厅布局、暗色玻璃 HUD 保留并围绕第一人称重做。 |
 
 > 关于“异步”的边界：名录是一次性拉取的**账号档案快照**，不是实时在线状态，也不推送。别人钓到鱼、下线、换装备不会实时通知你；每次打开名录（或进入钓点、渔获结算、购买/换装、重新登录后）会重新拉取。一个账号同一时间只允许一个 WebSocket 连接。
@@ -115,13 +119,17 @@ pnpm dev     # http://localhost:5173，/api 与 /ws 代理到 127.0.0.1:8080
 - 分享 / 拷贝用压缩包：**`release\TideHarbor-Windows-x64.zip`**（约 76.8 MB，解压后保留整个 `TideHarbor` 文件夹）
 - 校验值：`release\TideHarbor-Windows-x64.zip.sha256`
 
-**启动**：双击 `TideHarbor.exe` → 出现黑色命令行窗口并显示 Spring Boot 日志 → 约 3–4 秒后默认浏览器自动打开 `http://localhost:8080`（若没有自动打开，请手动访问该地址）。窗口内出现 `Started TideHarborApplication` 即启动完成。
+**启动**：双击 `TideHarbor.exe` → **不再打开浏览器、也没有地址栏和标签页**，而是直接弹出一个标题为「潮汐渔港」的游戏窗口（Microsoft Edge / Google Chrome 的 application mode）。约 3–10 秒完成启动，首次初始化数据库会更久。窗口内出现大厅画面即启动完成。
 
-**关闭**：在黑色窗口按 `Ctrl + C`（若提示“终止批处理操作吗(Y/N)？”输入 `Y`）；或直接关闭该窗口。只关闭浏览器不会停止后台游戏服务。
+**关闭**：直接关闭游戏窗口即可，后台服务会随窗口退出，不留残留进程。若窗口被误关，重新双击 `TideHarbor.exe` 即可（同一时间只允许一个实例，重复双击会提示「已经在运行」）。
 
-**包含什么**：`TideHarbor.exe`（JDK 21 jpackage 生成）、`app\tide-harbor-0.1.0.jar`（Spring Boot 应用与前端的完整 JAR）、`runtime\`（精简 Java 21 运行时）、`README-Windows.txt`、`VERSION.txt`。**不需要另外安装 Java**，但不能只复制 exe 单个文件——`app\`、`runtime\` 必须和 exe 放在同一文件夹。
+**实现方式（V0.3 起）**：`TideHarbor.exe` 仍是 JDK 21 jpackage 生成的窗口化启动器（**没有黑色命令行窗口**），启动 Spring Boot 后由 `DesktopWindowLauncher` 监听 `ApplicationReadyEvent`：绑定 `127.0.0.1` 的随机空闲端口 → 用 Edge/Chrome 的 `--app=<url>` 打开无地址栏窗口 → 等待窗口进程退出 → 优雅关闭 Tomcat 与连接池。若系统里找不到 Edge/Chrome，才回退到默认浏览器并提示。可用环境变量 `FISHING_BROWSER_PATH` 指定浏览器 exe，`FISHING_PORT` 固定端口；若某台机器显卡驱动导致游戏窗口空白，设 `FISHING_BROWSER_SAFE_MODE=1` 以关闭显卡加速（软件渲染）重开窗口。
 
-**仍然需要 MySQL 8**：默认连接本机 `127.0.0.1:3306` 的 `fishing_game`，账号 `fishing_app / fishing_dev_pw`（当前本机 MySQL 服务已配置好，直接双击即可）。压缩包**不包含** MySQL 安装包/数据；复制到另一台电脑前，需要在那台电脑准备 MySQL 8 并初始化数据库，或通过 `FISHING_DB_URL` / `FISHING_DB_USER` / `FISHING_DB_PASSWORD` 指向已有数据库。请把整个文件夹放在有写入权限的位置（如桌面或 `D:\Games`，不要放进只读的 `Program Files`）；Tomcat/JVM 的临时文件会写在 `app\` 内（打包时已设置 `-Djava.io.tmpdir=$APPDIR`，避免某些环境无法使用系统临时目录的问题）。
+**包含什么**：`TideHarbor.exe`（窗口化 jpackage 启动器）、`app\tide-harbor-0.1.0.jar`（Spring Boot 应用与前端的完整 JAR）、`runtime\`（精简 Java 21 运行时）、`README-Windows.txt`、`VERSION.txt`。**不需要另外安装 Java**，但不能只复制 exe 单个文件——`app\`、`runtime\` 必须和 exe 放在同一文件夹。
+
+**仍然需要 MySQL 8**：默认连接本机 `127.0.0.1:3306` 的 `fishing_game`，账号 `fishing_app / fishing_dev_pw`（当前本机 MySQL 服务已配置好，直接双击即可）。压缩包**不包含** MySQL 安装包/数据；复制到另一台电脑前，需要在那台电脑准备 MySQL 8 并初始化数据库，或通过 `FISHING_DB_URL` / `FISHING_DB_USER` / `FISHING_DB_PASSWORD` 指向已有数据库。
+
+**数据放在哪**：日志、Tomcat 工作目录、游戏窗口的浏览器配置写在 `%LOCALAPPDATA%\TideHarbor`；若该目录不可写（受管电脑/只读安装位置），自动回退到 exe 同级的 `state\`，最后才用系统临时目录，启动失败会弹窗给出日志路径。游戏窗口的临时目录 `temp\` 是安装时创建的，**安装目录因此可以只读**（只要还有可写的 `%LOCALAPPDATA%` 或可写的安装目录之一）。
 
 **打包命令**：
 
@@ -135,7 +143,9 @@ pnpm dev     # http://localhost:5173，/api 与 /ws 代理到 127.0.0.1:8080
 powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-exe.ps1
 ```
 
-**已验证**：实际启动打包后的 `TideHarbor.exe`（`FISHING_OPEN_BROWSER=false` 仅用于测试不弹浏览器）→ `/api/health` 返回 `database: up` → 真实浏览器打开由 EXE 提供的页面 → 注册 → 自动锁定鼠标 → 环顾（yaw/pitch 变化）→ 按住左键拖动蓄力 → 松开后服务器返回 CASTING、`powerPermille=1000`、`distanceMeters=18.0`、`rarityBonus=0.8`；关闭测试实例后 8080 端口释放。运行日志直接在黑色窗口显示；源码为 `packaging\windows\`（图标生成脚本、打包脚本与 `README-Windows.txt`）。
+**已验证**：实际启动打包后的 `TideHarbor.exe` → 日志写入 `<state>\logs\tide-harbor.log`（`Tomcat started on port <随机端口>`、`以桌面窗口模式启动 http://127.0.0.1:<端口>/`、`游戏窗口已打开`）→ 游戏窗口出现并由 Edge 加载页面 → 关闭窗口后 `游戏窗口已关闭，正在停止本地服务` + `Graceful shutdown complete`，进程与端口一起释放。源码为 `packaging\windows\`（图标生成脚本、打包脚本与 `README-Windows.txt`）。
+
+> 为什么不直接用 Electron：本机（Windows 11 24H2 + 腾讯电脑管家实时防护）下，任何**未签名**的 Electron 可执行文件在初始化 Chromium 时都会以 `0xC0000005` / `0x80000003` 崩溃（已用 45.8.2 与 44.11.5、`--no-sandbox`、独立 `--user-data-dir`、以及把 DSH 自带 Electron 换成我们的 app 逐一复现；同时用 C# 探针确认“未签名 exe 写入用户目录被拒绝”，而 Edge 与签名的 java.exe 正常）。因此改为复用系统自带 Edge 的 application mode：同样没有地址栏与标签页，体积还从 ~450 MB 降到 ~78 MB，且不会引入自带 Chromium 的崩溃面。
 
 ---
 
@@ -148,11 +158,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-ex
 | 释放鼠标 / 继续 | 浏览器原生 `Esc` 会释放鼠标并显示「点击画面继续垂钓」覆盖层；点击画面任意处或按钮即可重新锁定。锁定后可直接移动鼠标环顾，不需要按着任何键 |
 | 兼容模式（自动） | 如果浏览器/网页嵌入环境拒绝 Pointer Lock，进入钓点时会自动切换到兼容模式并弹出提示，HUD 右下角显示「兼容模式」：光标可见，在水面移动鼠标即可环顾，**在水面按住左键拖动**蓄力、松开左键抛投；顶栏按钮直接可点，弹窗关闭后不需要重新锁定鼠标 |
 | 环顾 | **鼠标移动** → 第一人称视角旋转（左右最大约 ±60°，俯仰约 −37°…+13°，避免转过头） |
-| 甩竿蓄力 | 空闲且冷却结束时，**按住鼠标左键并移动鼠标**；累计路径最大位移（px）映射到 0–100%，`320 px` 为满幅。蓄力时视角不旋转，鱼竿后仰、水面显示落点环、HUD 实时显示幅度/预计落点/稀有加成 |
+| 甩竿蓄力 | 空闲且冷却结束时，**按住鼠标左键并移动鼠标**；累计位移（px）映射到 0–100%，`320 px` 为满幅。**幅度到 100% 后自动回摆一次**（约 1.6 秒），HUD 标出「甩出中 / 回收中」，顶部 90%–100% 是绿色**最佳释放窗口** |
+| 甩竿时环顾 | 甩竿过程中视野仍跟随鼠标，但灵敏度只有平时的 **55%**（`SWING_LOOK_SENSITIVITY_RATIO`）：可以顺手把落点方向转到想抛的方向，落点环随之移动 |
+| 松手时机 | **松手瞬间的力度**决定抛投距离：在顶部绿区松手 ≈ 满幅 1000‰；回收中松手更近；回落到 12% 以下仍未松手 → 本次甩竿**作废**并提示「错过了最佳时机」，需松开左键重来（不计冷却、不消耗抛投） |
 | 取消/太轻 | 松开左键时低于最低幅度 **12%**：不会发送抛竿，提示「挥竿幅度太小…」，鱼竿和浮标回到静止 |
 | 抛投 | 幅度 ≥12% 时松开左键 → 浮漂从竿尖做抛物线飞出并落水，等待咬钩 |
-| 咬钩 | HUD 进入 BITE 并显示倒计时（约 1.7 秒，鱼线可延长）；**点击鼠标左键**提竿 |
-| 收线 / 泄力 | 进入拉锯后 **按住左键** 收线（进度↑、张力↑）；**松开左键** 泄力（张力↓、进度缓慢↓）。进度到 100% 成功；张力到 100% 断线；超过 45 秒脱钩 |
+| 咬钩 | HUD 进入 BITE 并显示倒计时（约 1.7 秒，鱼线可延长）；浮漂旁会出现**鱼影**和水花（不暴露鱼种）；**点击鼠标左键**提竿 |
+| 上钩 | 提竿成功 → 按鱼种生成 3D 鱼并跃出水面，鱼线与竿尖相连；普通/精良/稀有/史诗/传说对应不同体型、游动与挣扎强度 |
+| 收线 / 泄力 | 进入拉锯后 **按住左键** 收线（进度↑、张力↑、鱼被拉近）；**松开左键** 泄力（张力↓、进度缓慢↓、鱼又拉开距离）。进度到 100% 成功；张力到 100% 断线；超过 45 秒脱钩 |
+| 挣扎镜头 | 拉锯中视角会有轻微摇晃（不影响实际朝向与操控），稀有度越高幅度/频率越大；收线时更剧烈，鱼跃出水面时最明显。出水面、脱钩、暂停或弹窗时立即停止 |
+| 收鱼动画 | 成功瞬间先播放约 1.2 秒「把鱼举到镜头前」的展示（HUD 自动让位），再弹出渔获结算卡；脱钩时鱼会挣扎入水消失 |
 | 鼠标意外释放 | 自动取消当前蓄力/收线并显示「点击画面继续垂钓」覆盖层；点击后重新锁定（兼容模式不受影响） |
 | 关闭弹窗 | 点击 × / 继续垂钓 / 背景，或按 `Esc`；渔获、工坊、名录弹窗打开时会自动释放鼠标，关闭后可点击画面恢复第一人称 |
 | 查看其他渔夫 | 顶栏「渔夫名录」；大厅右侧有「同海渔友」预览，「我的航程」显示自己的等级/用时/进度；钓点右上角显示最多 3 位其他渔夫的档案摘要 |
@@ -299,13 +314,15 @@ pnpm smoke
 1. **Bob** 注册 → 点击晨雾码头的「进入第一视角」→ 首次点击就确认 Pointer Lock 生效、HUD 直接可见 → 移动鼠标改变 yaw/pitch → 中等幅度挥竿并完整收线钓到一条鱼 → 退出登录（成为离线渔夫）。
 2. **Alice** 注册 → 大厅立即看到 Bob 的用户名、非零游戏用时、图鉴 1/17、累计 1 条；刷新后自动恢复登录；确认页面无 `#room-sidebar` / `#tide-widget` / `#chat-input` 等旧联机 UI。
 3. Alice 点击「进入第一视角」→ 首次点击即确认 `document.pointerLockElement` 存在、准星/HUD 直接显示、无需二次解锁；用脚本模拟 `Esc` 释放鼠标后确认「点击画面继续垂钓」覆盖层与提示，再点击覆盖层空白处重新锁定 → 鼠标右移/上移使 yaw/pitch 改变并夹在范围内，再移回；**<12% 的极小挥竿**被客户端取消并提示「挥竿幅度太小」，不产生 CAST/浮漂。
+3b. **V0.3 甩竿时机与环顾**：同样的 100 px 位移，甩竿过程中 yaw 变化约为普通环顾的 55%；甩到满幅后 `gesturePhase` 变 `recoil`、力度从 100% 回落；顶部绿区松手得到 `1000‰`，回收中段松手只有 `~650‰`（同屏对比更远的落点与更高稀有加成）；一直不松手则回落过 12% 后作废并提示「错过了最佳时机」，不发送 CAST。
+3c. **V0.3 鱼与镜头**：`STRIKE` 后 `getSceneState().fish` 出现 `fishId/rarity/phase:"hooked"/worldLength`，`shake.active=true` 且幅度随稀有度递增（`getStruggleProfiles()` 对照）；上一条鱼成功时 `cinematic=true`、`body.is-cinematic` 隐藏 HUD，约 1.2 s 后才出现结算卡；截取 `fish-hooked.png` 与 `catch-cinematic.png`。
 4. 中等幅度（约 140×−60 px → `476‰`）甩竿 → 收线钓到第一条鱼，HUD/渔获弹窗显示远投距离与稀有加成；再用 `315×−105 px` 满幅（`1000‰`）甩竿（第二次锁定通过点击覆盖层空白处进入，验证整层可点击），对比确认**幅度更大 → 力量更大（476→1000‰）→ 更远（11.19→18.00 m）→ 稀有加成更高（+38%→+80%）**；一直钓到金币足够购买鲜虾秘饵（本次 2 条后 300 金币）。
 5. 顶栏打开渔具工坊 → 切到鱼饵 → 花 90 金币买鲜虾秘饵并装备 → 关闭弹窗回到覆盖层；打开渔夫名录 → Bob（离线）与 Alice 的用时、渔获、图鉴、最大鱼、当前装备（Alice 已装备鲜虾秘饵）都正确显示；截图。
 6. 退出再登录：金币、累计渔获、游戏用时（不回退）、已装备鱼饵和 Bob 的离线档案均保留；用 390×844 手机视口登录，验证大厅无横向溢出、仍显示其他渔夫进度。
 7. **兼容模式**：在独立浏览器上下文中模拟浏览器拒绝 `requestPointerLock()` → 点击「进入第一视角」后自动进入兼容模式（HUD 直接可见、无阻挡覆盖层、右下显示「兼容模式」并有 toast 说明）→ 在水面普通移动鼠标即可改变 yaw/pitch → 在水面按住左键拖动蓄力并松开 → 服务端收到 CAST；验证即使 Pointer Lock 不可用也能正常开始游戏。
 
 本次通过结果：Alice 钓到 2 条，购买鲜虾秘饵前后金币 300→210，中等/满幅数据 476‰→1000‰、11.19→18.00 m；Bob 离线档案可见；Pointer Lock 被拒绝时的兼容模式也通过。
-截图位于 `docs/screenshots/`（由 smoke 自动重写）：`auth.png`、`lobby.png`、`first-person-entry.png`、`first-person.png`、`look-around.png`、`charging.png`、`casting.png`、`fight.png`、`full-swing-fight.png`、`catch.png`、`shop.png`、`anglers.png`、`lobby-return.png`、`mobile-auth.png`、`mobile-lobby.png`、`compat-mode.png`。其中 `first-person-entry.png` 现在是按 `Esc` 释放鼠标后的「继续垂钓」覆盖层。
+截图位于 `docs/screenshots/`（由 smoke 自动重写）：`auth.png`、`lobby.png`、`first-person-entry.png`、`first-person.png`、`look-around.png`、`charging.png`、`charging-recoil.png`、`casting.png`、`fish-hooked.png`、`fight.png`、`full-swing-fight.png`、`catch-cinematic.png`、`catch.png`、`shop.png`、`anglers.png`、`lobby-return.png`、`mobile-auth.png`、`mobile-lobby.png`、`compat-mode.png`。其中 `first-person-entry.png` 是按 `Esc` 释放鼠标后的「继续垂钓」覆盖层，`charging-recoil.png` 是满幅后回摆、顶部绿区窗口，`fish-hooked.png` 是鱼跃出水面的拉锯画面，`catch-cinematic.png` 是 HUD 让位后的举鱼展示。
 
 > smoke 会在开发库留下两个测试账号和截图。要恢复干净演示环境：停止服务 → 用 `scripts/clean-dev-data.sql` 清理 → 再启动；或者直接保留它们作为“其他渔夫”的现成演示档案。
 
@@ -331,10 +348,10 @@ Get-FileHash release\TideHarbor-Windows-x64.zip -Algorithm SHA256
 
 ## 6. 协议与素材文档
 
-- [docs/PROTOCOL.md](docs/PROTOCOL.md)：V0.2 HTTP + WebSocket 权威协议（新字段、错误码、移除的旧消息、名录 SQL 语义）。
-- [docs/ASSET_GUIDE.md](docs/ASSET_GUIDE.md)：场景占位与 `manifest.json` 的 GLB 替换方式（V0.2 只接受 `spot` 槽位）。
-- [GAME_PROPOSAL.md](GAME_PROPOSAL.md)：V0.2 第一人称远投玩法方案、范围、技术取舍与验收清单。
-- 浏览器调试辅助：`window.__tideHarbor` 只读暴露 `getViewAngles()`、`getSceneState()`、`getFishingState()`（无令牌/密码），供 smoke 验证视角、手势、指针锁定与阶段；不参与游戏逻辑。
+- [docs/PROTOCOL.md](docs/PROTOCOL.md)：V0.2/V0.3 HTTP + WebSocket 权威协议（线上字段未变；V0.3 只新增客户端调试字段）。
+- [docs/ASSET_GUIDE.md](docs/ASSET_GUIDE.md)：场景占位与 `manifest.json` 的 GLB 替换方式（支持 `spot` 与 `fish` 槽位，含鱼模型坐标约定与 17 个 fishId）。
+- [GAME_PROPOSAL.md](GAME_PROPOSAL.md)：V0.3 上钩演出版方案、四条体验变更、技术取舍与验收清单。
+- 浏览器调试辅助：`window.__tideHarbor` 只读暴露 `getViewAngles()`、`getSceneState()`、`getFishingState()`、`getStruggleProfiles()`（无令牌/密码），供 smoke 验证视角、时机、鱼与镜头；不参与游戏逻辑。
 
 ---
 
