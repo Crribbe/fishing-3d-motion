@@ -123,7 +123,11 @@ pnpm dev     # http://localhost:5173，/api 与 /ws 代理到 127.0.0.1:8080
 
 **关闭**：直接关闭游戏窗口即可，后台服务会随窗口退出，不留残留进程。若窗口被误关，重新双击 `TideHarbor.exe` 即可（同一时间只允许一个实例，重复双击会提示「已经在运行」）。
 
-**实现方式（V0.3 起）**：`TideHarbor.exe` 仍是 JDK 21 jpackage 生成的窗口化启动器（**没有黑色命令行窗口**），启动 Spring Boot 后由 `DesktopWindowLauncher` 监听 `ApplicationReadyEvent`：绑定 `127.0.0.1` 的随机空闲端口 → 用 Edge/Chrome 的 `--app=<url>` 打开无地址栏窗口 → 等待窗口进程退出 → 优雅关闭 Tomcat 与连接池。若系统里找不到 Edge/Chrome，才回退到默认浏览器并提示。可用环境变量 `FISHING_BROWSER_PATH` 指定浏览器 exe，`FISHING_PORT` 固定端口；若某台机器显卡驱动导致游戏窗口空白，设 `FISHING_BROWSER_SAFE_MODE=1` 以关闭显卡加速（软件渲染）重开窗口。
+**实现方式（V0.3 起）**：`TideHarbor.exe` 仍是 JDK 21 jpackage 生成的窗口化启动器（**没有黑色命令行窗口**），启动 Spring Boot 后由 `DesktopWindowLauncher` 监听 `ApplicationReadyEvent`：绑定 `127.0.0.1` 的随机空闲端口 → 用 Edge/Chrome 的 `--app=<url>` 打开无地址栏窗口 → 等待窗口进程退出 → 优雅关闭 Tomcat 与连接池。
+
+**兼容处理（实测于 Windows 11 + 腾讯电脑管家环境）**：受管电脑会给“未签名启动器拉起的进程”一个受限令牌，Chromium 自己的沙箱在这种令牌下会让渲染进程崩溃、窗口白屏。启动器用「页面是否请求了 JS/CSS 包」判断窗口是否真的渲染出来了；若 8 秒内没有，就关掉白屏窗口，给**本地页面（仅 127.0.0.1）**加 `--no-sandbox` 重开同一个无地址栏窗口，并把这次选择记到 `<state>\use-no-sandbox`，之后启动不再等待；重开仍失败才回退到系统默认浏览器（普通标签页）并给出提示。页面只有本地游戏，不加载外网内容。
+
+可用环境变量：`FISHING_BROWSER_PATH` 指定浏览器 exe、`FISHING_PORT` 固定端口、`FISHING_BROWSER_SAFE_MODE=1` 关闭显卡加速（软件渲染）。
 
 **包含什么**：`TideHarbor.exe`（窗口化 jpackage 启动器）、`app\tide-harbor-0.1.0.jar`（Spring Boot 应用与前端的完整 JAR）、`runtime\`（精简 Java 21 运行时）、`README-Windows.txt`、`VERSION.txt`。**不需要另外安装 Java**，但不能只复制 exe 单个文件——`app\`、`runtime\` 必须和 exe 放在同一文件夹。
 

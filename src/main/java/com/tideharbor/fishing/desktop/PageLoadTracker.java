@@ -17,15 +17,16 @@ import jakarta.servlet.http.HttpServletRequest;
  * Counts game page loads.
  *
  * <p>The desktop launcher uses this to tell a real window from one whose renderer
- * crashed on startup: if the browser process is alive but never asks for the
- * game page, the launcher falls back to the system browser instead of leaving the
- * player in front of a blank window.</p>
+ * crashed on startup. A crashed renderer may still have fetched the HTML, but it
+ * never parses it far enough to request the script and stylesheet bundles, so the
+ * asset counter is the reliable "the page really rendered" signal.</p>
  */
 @Component
 @ConditionalOnProperty(name = "fishing.desktop.enabled", havingValue = "true")
 public class PageLoadTracker implements Filter {
 
     private final AtomicLong pageLoads = new AtomicLong();
+    private final AtomicLong assetLoads = new AtomicLong();
 
     @Override
     public void doFilter(ServletRequest request, ServletResponse response, FilterChain chain)
@@ -34,6 +35,8 @@ public class PageLoadTracker implements Filter {
             String uri = http.getRequestURI();
             if ("/".equals(uri) || "/index.html".equals(uri)) {
                 pageLoads.incrementAndGet();
+            } else if (uri != null && uri.startsWith("/assets/")) {
+                assetLoads.incrementAndGet();
             }
         }
         chain.doFilter(request, response);
@@ -41,5 +44,10 @@ public class PageLoadTracker implements Filter {
 
     public long pageLoads() {
         return pageLoads.get();
+    }
+
+    /** Number of script/style bundle requests: proof the page was actually parsed. */
+    public long assetLoads() {
+        return assetLoads.get();
     }
 }

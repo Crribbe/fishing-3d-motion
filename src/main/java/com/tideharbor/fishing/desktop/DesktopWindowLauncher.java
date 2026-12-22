@@ -1,6 +1,7 @@
 package com.tideharbor.fishing.desktop;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -13,9 +14,9 @@ import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.web.context.WebServerApplicationContext;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
@@ -29,8 +30,13 @@ import org.springframework.stereotype.Component;
  * of a tab. The window is the application: closing it stops the embedded server,
  * so no hidden process keeps running after the player quits.</p>
  *
- * <p>If no Chromium browser is available the launcher falls back to the system
- * default browser and keeps serving until the process is closed manually.</p>
+ * <p>Managed Windows machines can hand anything an unsigned launcher starts a
+ * restricted token; Chromium's own sandbox then fails and the renderer crashes,
+ * leaving a blank window. The launcher detects that (the page never requests its
+ * script bundle), remembers it, and reopens the same window with
+ * {@code --no-sandbox} — acceptable here because the window only ever loads the
+ * local {@code 127.0.0.1} page in its own throw-away profile. Only if that also
+ * fails does the game fall back to the system browser.</p>
  */
 @Component
 @ConditionalOnProperty(name = "fishing.desktop.enabled", havingValue = "true")
@@ -39,6 +45,8 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
     private static final Logger log = LoggerFactory.getLogger(DesktopWindowLauncher.class);
     /** A window that dies this fast never really opened, so it is retried once. */
     private static final Duration FAST_FAILURE = Duration.ofSeconds(4);
+    /** How long a freshly opened window gets to request the game bundle. */
+    private static final Duration RENDER_GRACE = Duration.ofSeconds(8);
 
     private final Environment environment;
     private final ConfigurableApplicationContext context;
@@ -50,6 +58,8 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
     private boolean shuttingDown;
     /** Set when the broken window is replaced by the system browser: keep serving. */
     private volatile boolean replacedByFallback;
+    /** Set while the crashed window is being replaced: the old process exit is expected. */
+    private volatile boolean relaunching;
 
     public DesktopWindowLauncher(Environment environment, ConfigurableApplicationContext context,
                                  PageLoadTracker pageLoads) {
@@ -70,8 +80,7 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
 
     private void openWindow(ApplicationReadyEvent event) {
         serverPort = resolvePort(event);
-        String port = String.valueOf(serverPort);
-        String url = environment.getProperty("fishing.desktop.url", "http://127.0.0.1:" + port + "/");
+        String url = environment.getProperty("fishing.desktop.url", "http://127.0.0.1:" + serverPort + "/");
         int width = environment.getProperty("fishing.desktop.width", Integer.class, 1280);
         int height = environment.getProperty("fishing.desktop.height", Integer.class, 860);
         String configuredBrowser = environment.getProperty("fishing.desktop.browser", "auto");
@@ -84,66 +93,119 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
         }
         DesktopBrowser chromium = browser.get();
         profileDirectory = resolveProfileDirectory();
-        List<String> command = chromium.appModeCommand(url, profileDirectory, width, height);
-        log.info("以桌面窗口模式启动 {}（{}）", url, chromium.executable());
 
-        Process process;
+        // A previous start may already know that this machine needs the relaxed
+        // sandbox before Chromium can render inside the window.
+        boolean relaxed = prefersRelaxedSandbox();
+        if (relaxed) {
+            log.info("该机器上次需要关闭 Chromium 沙箱才能显示窗口，直接使用该方式。");
+        }
+        log.info("以桌面窗口模式启动 {}（{}{}）", url, chromium.executable(), relaxed ? "，no-sandbox" : "");
+        Process process = launch(chromium, url, width, height, relaxed);
+        if (process == null) {
+            fallbackToDefaultBrowser("无法启动游戏窗口。");
+            return;
+        }
+        windowProcess = process;
+        registerShutdownHook(process);
+        monitor(process, url);
+        log.info("游戏窗口已打开。关闭窗口即退出 Tide Harbor。");
+        verifyRendered(process, chromium, url, width, height, relaxed);
+    }
+
+    private Process launch(DesktopBrowser browser, String url, int width, int height, boolean relaxed) {
+        List<String> command = browser.appModeCommand(url, profileDirectory, width, height, relaxed);
         try {
             ProcessBuilder builder = new ProcessBuilder(command);
             builder.directory(profileDirectory.toFile());
             Map<String, String> env = new LinkedHashMap<>(builder.environment());
             // Chromium is started by the game, not by an interactive shell.
             env.remove("ELECTRON_RUN_AS_NODE");
-            // Give the browser a temp folder the installer can actually write to;
-            // locked-down machines sometimes deny the inherited user temp directory,
-            // which makes the renderer crash on startup.
+            // Give the browser a temp folder the installer can write to; locked-down
+            // machines sometimes deny the inherited user temp directory.
             String temp = resolveTempDirectory().toString();
             env.put("TEMP", temp);
             env.put("TMP", temp);
             builder.environment().clear();
             builder.environment().putAll(env);
             builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            process = builder.start();
+            return builder.start();
         } catch (IOException exception) {
             log.error("无法启动浏览器窗口。", exception);
-            fallbackToDefaultBrowser("无法启动游戏窗口：" + exception.getMessage());
-            return;
+            return null;
         }
-
-        windowProcess = process;
-        registerShutdownHook(process);
-        monitor(process, url);
-        verifyPageRendered(process);
-        log.info("游戏窗口已打开。关闭窗口即退出 Tide Harbor。");
     }
 
     /**
-     * A managed machine can hand the browser a restricted token, which crashes the
-     * renderer and leaves a blank window. If the page was never requested, close the
-     * broken window and open the game in the default browser instead.
+     * The window counts as rendered once the page asks for its script/style bundle;
+     * a crashed renderer never gets that far. Otherwise the launcher reopens the
+     * window with {@code --no-sandbox}, and finally hands over to the system browser.
      */
-    private void verifyPageRendered(Process process) {
-        long before = pageLoads.pageLoads();
+    private void verifyRendered(Process process, DesktopBrowser browser, String url,
+                                int width, int height, boolean alreadyRelaxed) {
+        long before = pageLoads.assetLoads();
         Thread check = new Thread(() -> {
-            try {
-                Thread.sleep(12_000);
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                return;
+            if (!awaitRender(before)) {
+                if (shuttingDown || replacedByFallback) {
+                    return;
+                }
+                if (!alreadyRelaxed) {
+                    log.warn("游戏窗口没有渲染页面，正在关闭 Chromium 沙箱后重试。");
+                    relaunching = true;
+                    destroyQuietly(process);
+                    Process retry = launch(browser, url, width, height, true);
+                    if (retry != null) {
+                        removeProfileLock();
+                        windowProcess = retry;
+                        monitor(retry, url);
+                        long retryMark = pageLoads.assetLoads();
+                        if (awaitRender(retryMark)) {
+                            rememberRelaxedSandbox();
+                            relaunching = false;
+                            log.info("已使用 no-sandbox 窗口显示游戏。");
+                            return;
+                        }
+                        destroyQuietly(retry);
+                    }
+                    relaunching = false;
+                }
+                log.warn("游戏窗口未能显示页面，改用系统默认浏览器打开。");
+                replacedByFallback = true;
+                fallbackToDefaultBrowser("游戏窗口未能显示页面。");
             }
-            if (shuttingDown || !process.isAlive()) {
-                return;
-            }
-            if (pageLoads.pageLoads() > before) {
-                return;
-            }
-            log.warn("游戏窗口没有加载任何页面，改用系统默认浏览器打开。");
-            replacedByFallback = true;
-            destroyQuietly(process);
-            fallbackToDefaultBrowser("游戏窗口未能显示页面。");
         }, "tide-harbor-window-check");
         check.setDaemon(true);
         check.start();
+    }
+
+    /** Waits for the bundle request; returns true as soon as the page rendered. */
+    private boolean awaitRender(long baseline) {
+        long deadline = System.nanoTime() + RENDER_GRACE.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (pageLoads.assetLoads() > baseline) {
+                return true;
+            }
+            if (shuttingDown) {
+                return false;
+            }
+            try {
+                Thread.sleep(250);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return pageLoads.assetLoads() > baseline;
+    }
+
+    private void removeProfileLock() {
+        // Chromium leaves a lock file behind when its previous instance was killed.
+        try {
+            Files.deleteIfExists(profileDirectory.resolve("lockfile"));
+            Files.deleteIfExists(profileDirectory.resolve("SingletonLock"));
+        } catch (IOException exception) {
+            log.debug("清理浏览器配置锁失败：{}", exception.getMessage());
+        }
     }
 
     private int resolvePort(ApplicationReadyEvent event) {
@@ -166,8 +228,8 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
                 int code = process.exitValue();
                 long livedMillis = Duration.ofNanos(System.nanoTime() - startedAt).toMillis();
                 log.info("游戏窗口进程退出，退出码 {}，存活 {} ms", code, livedMillis);
-                if (replacedByFallback) {
-                    log.info("已切换到系统浏览器，本地服务继续运行。");
+                if (replacedByFallback || relaunching) {
+                    log.info("正在切换游戏窗口，本地服务继续运行。");
                     return;
                 }
                 // Closing the window can report a non-zero code on Windows, so a
@@ -198,7 +260,8 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
             Path temporaryProfile = Files.createTempDirectory("tide-harbor-window-");
             int width = environment.getProperty("fishing.desktop.width", Integer.class, 1280);
             int height = environment.getProperty("fishing.desktop.height", Integer.class, 860);
-            Process retry = new ProcessBuilder(browser.appModeCommand(url, temporaryProfile, width, height))
+            Process retry = new ProcessBuilder(
+                    browser.appModeCommand(url, temporaryProfile, width, height, prefersRelaxedSandbox()))
                     .redirectErrorStream(true)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .start();
@@ -218,9 +281,7 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
         if (configured != null && !configured.isBlank()) {
             base = Path.of(configured);
         } else {
-            String localAppData = System.getenv("LOCALAPPDATA");
-            String home = System.getProperty("user.home", ".");
-            base = Path.of(localAppData == null || localAppData.isBlank() ? home : localAppData, "TideHarbor", "window");
+            base = DesktopPaths.resolve().profileDirectory();
         }
         try {
             Files.createDirectories(base);
@@ -238,6 +299,22 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
         } catch (IOException exception) {
             log.warn("无法准备浏览器临时目录：{}", exception.getMessage());
             return Path.of(System.getProperty("java.io.tmpdir", "."));
+        }
+    }
+
+    private Path relaxedSandboxMarker() {
+        return DesktopPaths.resolve().stateDirectory().resolve("use-no-sandbox");
+    }
+
+    private boolean prefersRelaxedSandbox() {
+        return Files.exists(relaxedSandboxMarker());
+    }
+
+    private void rememberRelaxedSandbox() {
+        try {
+            Files.writeString(relaxedSandboxMarker(), "1", StandardCharsets.US_ASCII);
+        } catch (IOException exception) {
+            log.debug("记录窗口启动方式失败：{}", exception.getMessage());
         }
     }
 
@@ -277,7 +354,8 @@ public class DesktopWindowLauncher implements ApplicationListener<ApplicationRea
     }
 
     private void fallbackToDefaultBrowser(String reason) {
-        String url = environment.getProperty("fishing.desktop.url", "http://127.0.0.1:" + serverPort + "/");
+        String url = environment.getProperty("fishing.desktop.url",
+                "http://127.0.0.1:" + serverPort + "/");
         log.warn("{} 将使用系统默认浏览器打开 {}", reason, url);
         try {
             String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
