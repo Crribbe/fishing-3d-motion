@@ -167,9 +167,18 @@ final class DesktopBrowser {
      * from the player's everyday browsing profile, so closing it never touches
      * their normal tabs, and two runs never fight over the same profile lock.
      */
-    List<String> appModeCommand(String url, Path profileDir, int width, int height) {
+    List<String> appModeCommand(String url, Path profileDir, int width, int height, boolean relaxedSandbox) {
         List<String> command = new ArrayList<>();
         command.add(executable.toString());
+        if (relaxedSandbox) {
+            // Managed machines hand processes started by an unsigned launcher a
+            // restricted token; Chromium's sandbox then aborts the renderer. The page
+            // is always the local game, served from 127.0.0.1 into its own profile.
+            command.add("--no-sandbox");
+            // Without --test-type Edge shows the "unsupported command-line flag"
+            // infobar across the top of the game window.
+            command.add("--test-type");
+        }
         command.add("--app=" + url);
         command.add("--window-size=" + width + "," + height);
         command.add("--user-data-dir=" + profileDir.toAbsolutePath());
