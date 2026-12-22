@@ -38,7 +38,7 @@ from gesture.recorder import SessionRecorder, new_session_dir
 PROTOCOL_VERSION = 0
 
 # 手机端允许转发的消息类型（status / pong / pose / event 由服务端生成，不接受手机伪造）
-FORWARDED_PHONE_TYPES = {"hello", "motion", "orient", "stats", "calib"}
+FORWARDED_PHONE_TYPES = {"hello", "motion", "orient", "stats", "calib", "label"}
 
 # 游戏客户端订阅的消息类型（连续姿态 + 离散动作 + 连接状态）
 GAME_FORWARD_TYPES = {"status", "pose", "event"}
@@ -56,7 +56,7 @@ DEFAULT_RECORD_DIR = BASE_DIR / "recordings"
 app = FastAPI(title="Fishing Controller PC Receiver", version="0.2.0")
 
 # 运行时信息：main() 启动时写入，/api/info 会用到
-_runtime: dict[str, object] = {"ssl": False, "port": 8443, "record_dir": None}
+_runtime: dict[str, object] = {"ssl": False, "port": 8443, "record_dir": None, "label_path": None}
 
 
 class Subscriber:
@@ -282,6 +282,7 @@ async def _handle_phone(websocket: WebSocket) -> None:
                 continue
             if mtype not in FORWARDED_PHONE_TYPES:
                 continue
+            pc_t = time.perf_counter() * 1000
             if mtype == "hello":
                 device = str(message.get("device") or "未知设备")[:64]
                 hub.device_by_ws[websocket] = device
@@ -291,7 +292,15 @@ async def _handle_phone(websocket: WebSocket) -> None:
                     recorder.set_hello(device, str(message.get("ua") or "")[:200])
                 hub.broadcast_status()
 
-            pc_t = time.perf_counter() * 1000
+            if mtype == "label":
+                # 打点标注：写入 labels.csv（仅录制模式），并广播给监视页做实时反馈
+                if _runtime.get("label_path") is not None:
+                    gesture = str(message.get("gesture") or "")[:20]
+                    with open(str(_runtime["label_path"]), "a", encoding="utf-8", newline="") as fh:
+                        fh.write(f"{pc_t:.3f},{gesture},\n")
+                    hub.broadcast({"v": 1, "type": "label", "name": gesture,
+                                   "t": round(pc_t, 3), "src": "live"})
+
             if recorder is not None and mtype in ("motion", "orient"):
                 recorder.write(pc_t, message)
 
@@ -416,6 +425,9 @@ def main() -> None:
     if args.record:
         record_dir = new_session_dir(Path(args.record_dir))
         _runtime["record_dir"] = str(record_dir)
+        labels_path = record_dir / "labels.csv"
+        labels_path.write_text("pc_t_ms,gesture,note\n", encoding="utf-8")
+        _runtime["label_path"] = str(labels_path)
 
     _print_banner(use_ssl, args.port, record_dir)
 

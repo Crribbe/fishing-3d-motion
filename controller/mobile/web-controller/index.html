@@ -60,6 +60,13 @@
            border-radius: 12px; cursor: pointer; touch-action: manipulation; }
   .calib:disabled { opacity: 0.5; cursor: default; }
 
+  .labels { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .labels-title { font-size: 13px; color: var(--text-2); }
+  .label-btn { font: inherit; font-size: 13px; padding: 8px 14px; color: var(--text);
+               background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+               cursor: pointer; touch-action: manipulation; }
+  .label-btn:disabled { opacity: 0.45; cursor: default; }
+
   .msg { margin-bottom: 12px; padding: 10px 14px; font-size: 13px; line-height: 1.5; border-radius: 10px;
          background: var(--surface); border: 1px solid var(--border); }
   .msg:empty { display: none; }
@@ -98,6 +105,13 @@
 
   <button class="primary" id="toggleBtn" type="button">开始采集并连接</button>
   <button class="calib" id="calibBtn" type="button" disabled>校准（竖直握竿静止 3 秒）</button>
+  <div class="labels">
+    <span class="labels-title">打点标注（录数据用）：</span>
+    <button class="label-btn" type="button" data-gesture="cast">抛竿</button>
+    <button class="label-btn" type="button" data-gesture="lift">提竿</button>
+    <button class="label-btn" type="button" data-gesture="reel_start">收线起</button>
+    <button class="label-btn" type="button" data-gesture="reel_stop">收线停</button>
+  </div>
   <div class="msg" id="msg"></div>
 
   <div class="kv"><span>传感器权限</span><b id="permState">未请求</b></div>
@@ -525,6 +539,7 @@
         : cs.state === 'failed' ? '失败' : cs.state)
       : '未校准';
     $('calibBtn').disabled = !state.wsConnected || (cs && cs.state === 'started');
+    updateLabelButtons();
     $('rateVal').textContent = String(state.rate);
     $('rttVal').textContent = state.rtt === null ? '—' : state.rtt.toFixed(1);
     $('sentVal').textContent = String(state.sent);
@@ -587,6 +602,21 @@
     send({ v: PROTOCOL_VERSION, type: 'calib', action: 'request', mode: 'rod_up',
            t: round3(performance.now()) });
   });
+
+  // 打点标注：做完一个动作，点一下对应按钮，PC 端把它写进 labels.csv
+  document.querySelectorAll('.label-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      send({ v: PROTOCOL_VERSION, type: 'label', gesture: btn.dataset.gesture,
+             t: round3(performance.now()) });
+      showMessage('已打点：' + btn.textContent + '（PC 端录制时会写入 labels.csv）');
+    });
+  });
+
+  function updateLabelButtons() {
+    document.querySelectorAll('.label-btn').forEach(function (btn) {
+      btn.disabled = !(state.wsConnected && state.running);
+    });
+  }
 
   updateUi();
   updateDiag();
