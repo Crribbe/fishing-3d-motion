@@ -3792,6 +3792,21 @@ input:focus-visible {
   display: none !important;
 }
 
+/* While the landed fish is held up, get the interface out of the way. */
+body.is-cinematic .fishing-hud,
+body.is-cinematic .spot-anglers {
+  /* !important wins over the slideUp entrance animation's fill-mode. */
+  opacity: 0 !important;
+  transform: translateY(14px) !important;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+body.is-cinematic .reticle {
+  opacity: 0 !important;
+  transition: opacity 0.15s ease;
+}
+
 .hud-hint-row {
   display: flex;
   align-items: center;
@@ -3847,6 +3862,70 @@ input:focus-visible {
   font-size: 0.95rem;
   font-variant-numeric: tabular-nums;
   font-weight: 800;
+}
+
+.gesture-head-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.gesture-phase {
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.04);
+  color: #9fc0c3;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.gesture-panel.is-charging .gesture-phase {
+  border-color: rgba(114, 230, 242, 0.35);
+  background: rgba(114, 230, 242, 0.1);
+  color: #b7f3fa;
+}
+
+.gesture-panel.is-recoil .gesture-phase {
+  border-color: rgba(255, 205, 116, 0.4);
+  background: rgba(255, 205, 116, 0.1);
+  color: #ffdf9c;
+}
+
+.gesture-panel.is-sweet .gesture-phase {
+  border-color: rgba(126, 242, 168, 0.7);
+  background: rgba(126, 242, 168, 0.18);
+  color: #d6ffe4;
+  box-shadow: 0 0 12px rgba(126, 242, 168, 0.35);
+}
+
+.gesture-sweet-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 90%;
+  right: 0;
+  background: linear-gradient(90deg, rgba(126, 242, 168, 0.22), rgba(126, 242, 168, 0.42));
+  box-shadow: inset 1px 0 0 rgba(126, 242, 168, 0.85);
+  pointer-events: none;
+}
+
+.gesture-panel.is-sweet .gesture-track {
+  box-shadow: 0 0 0 1px rgba(126, 242, 168, 0.65), 0 0 14px rgba(126, 242, 168, 0.35);
+}
+
+.gesture-panel.is-sweet .gesture-head strong {
+  color: #b9ffd2;
+  text-shadow: 0 0 10px rgba(126, 242, 168, 0.55);
+}
+
+.reticle.is-sweet {
+  border-color: #8ef2ad;
+  box-shadow: 0 0 18px rgba(126, 242, 168, 0.6);
+  transform: translate(-50%, -50%) scale(1.32);
 }
 
 .gesture-panel:not(.is-valid) .gesture-head strong {

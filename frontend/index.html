@@ -199,11 +199,15 @@
             <div id="gesture-panel" class="gesture-panel">
               <div class="gesture-head">
                 <span class="gesture-label">甩竿幅度</span>
-                <strong id="gesture-power-value">0%</strong>
+                <span class="gesture-head-right">
+                  <span id="gesture-phase-label" class="gesture-phase">按住蓄力</span>
+                  <strong id="gesture-power-value">0%</strong>
+                </span>
               </div>
               <div class="gesture-track" role="progressbar" aria-label="甩竿幅度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
                 <div id="gesture-fill" class="gesture-fill"></div>
                 <span class="gesture-threshold" aria-hidden="true"></span>
+                <span class="gesture-sweet-zone" aria-hidden="true"></span>
               </div>
               <div class="gesture-meta">
                 <span id="gesture-distance">预计落点 5.0 m</span>

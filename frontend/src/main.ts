@@ -26,6 +26,14 @@ import {
 const TOKEN_KEY = 'tideharbor.token';
 /** Reference swing amplitude (CSS pixels of accumulated pointer displacement) for 100%. */
 const FULL_SWING_REFERENCE_PX = 320;
+/** Once the outward swing reaches the far point it recoils automatically (no looping). */
+const SWING_RECOIL_DURATION_MS = 1600;
+/** Releasing in the green top part of the gauge earns the longest casts. */
+const SWING_SWEET_MIN = 0.9;
+/** The view still follows the mouse while swinging, at a calmer sensitivity. */
+const SWING_LOOK_SENSITIVITY_RATIO = 0.55;
+/** Let the 3D landing fish play before the catch summary covers the scene. */
+const CATCH_PRESENTATION_MS = 1250;
 const AVATAR_COLORS = [
   '#ffcf83', '#80dfcc', '#ffb099', '#c6b1f4', '#9fd2ff', '#ffb8d2',
   '#cbdc8e', '#ffd76f', '#8ed6a6', '#ffa77a', '#95c7ff', '#e6a6ff',
@@ -61,10 +69,12 @@ interface LocalFight {
 
 interface GestureState {
   active: boolean;
+  phase: 'outbound' | 'recoil';
   sumX: number;
   sumY: number;
   peakPx: number;
   power: number;
+  recoilStartedAtMs: number;
 }
 
 interface LastCast {
@@ -101,6 +111,7 @@ interface AppState {
   /** Fallback input when the browser denies Pointer Lock (iframe/webview etc.). */
   compatMode: boolean;
   spotEngaged: boolean;
+  cinematic: boolean;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -247,6 +258,7 @@ const state: AppState = {
   pointerLocked: false,
   compatMode: false,
   spotEngaged: false,
+  cinematic: false,
 };
 
 let socket!: GameSocket;
@@ -254,6 +266,9 @@ let lastTimePaint = 0;
 let lastSpotsFingerprint = '';
 let lastAsideFingerprint = '';
 let anglersRequestGeneration = 0;
+let swingFrameRequest: number | null = null;
+let catchPresentationTimer: number | null = null;
+let catchPresentationToken = 0;
 
 const scene = new HarborScene(byId('scene-root'));
 
@@ -923,7 +938,62 @@ function setFishingPhase(phase: FishingPhase): void {
   void alive;
 }
 
+function stopSwingFrame(): void {
+  if (swingFrameRequest !== null) {
+    window.cancelAnimationFrame(swingFrameRequest);
+    swingFrameRequest = null;
+  }
+}
+
+function startSwingFrame(): void {
+  if (swingFrameRequest === null) {
+    swingFrameRequest = window.requestAnimationFrame(stepSwingFrame);
+  }
+}
+
+/**
+ * After the outward swing reaches 100%, the gauge returns once (no looping).
+ * The curve starts gently and accelerates, so the top "sweet window" lasts a
+ * short but fair moment. Only the value at mouse-up becomes this cast's power.
+ */
+function stepSwingFrame(now: number): void {
+  swingFrameRequest = null;
+  const gesture = state.gesture;
+  if (!gesture?.active || gesture.phase !== 'recoil') {
+    return;
+  }
+  const progress = clamp((now - gesture.recoilStartedAtMs) / SWING_RECOIL_DURATION_MS, 0, 1);
+  const power = Math.max(0, 1 - Math.pow(progress, 1.6));
+  if (progress >= 1 || power < minSwingPower()) {
+    state.gesture = null;
+    state.lastGesturePower = 0;
+    scene.cancelCharge();
+    byId('reticle').classList.toggle('is-charging', false);
+    updateGestureHud();
+    updateLiveHints(serverNow());
+    showToast('错过了最佳时机，本次挥竿作废。松开左键后再按住重来。', 'warn', 3400);
+    return;
+  }
+  gesture.power = power;
+  state.lastGesturePower = power;
+  scene.setCastCharge(power, true);
+  updateGestureHud();
+  updateLiveHints(serverNow());
+  swingFrameRequest = window.requestAnimationFrame(stepSwingFrame);
+}
+
+function cancelCatchPresentation(): void {
+  catchPresentationToken += 1;
+  if (catchPresentationTimer !== null) {
+    window.clearTimeout(catchPresentationTimer);
+    catchPresentationTimer = null;
+  }
+  state.cinematic = false;
+}
+
 function resetFishingLocal(): void {
+  cancelCatchPresentation();
+  stopSwingFrame();
   state.phase = 'IDLE';
   state.castEndsAtMs = 0;
   state.biteDeadlineAtMs = 0;
@@ -935,6 +1005,7 @@ function resetFishingLocal(): void {
   state.lastGesturePower = 0;
   state.lastCast = null;
   state.compatMode = false;
+  state.cinematic = false;
   scene.cancelCharge();
   scene.setReeling(false);
   scene.setFishingPhase('idle');
@@ -1010,11 +1081,12 @@ function enterSpot(spotId: string): void {
 function updatePointerOverlay(): void {
   const inSpot = state.spotId !== null && document.body.dataset.view === 'spot';
   const lookActive = state.pointerLocked || state.compatMode;
-  const show = inSpot && !lookActive && state.modal.kind === null;
+  const show = inSpot && !lookActive && state.modal.kind === null && !state.cinematic;
   document.body.classList.toggle('compat-mode', state.compatMode);
+  document.body.classList.toggle('is-cinematic', state.cinematic);
   byId('pointer-capture').classList.toggle('is-hidden', !show);
   byId('fishing-hud').classList.toggle('is-obscured', show);
-  byId('reticle').classList.toggle('is-hidden', !(inSpot && lookActive));
+  byId('reticle').classList.toggle('is-hidden', !(inSpot && lookActive && !state.cinematic));
   if (!inSpot) {
     return;
   }
@@ -1031,11 +1103,13 @@ function updatePointerOverlay(): void {
   setText(byId('capture-title'), title);
   setText(byId('capture-desc'), desc);
   setText(byId('btn-lock-pointer'), engaged ? '继续垂钓' : '进入第一视角');
-  setText(byId('hud-input-state'), state.pointerLocked ? '鼠标已锁定' : state.compatMode ? '兼容模式' : '鼠标已释放');
+  setText(byId('hud-input-state'), state.cinematic
+    ? '正在收鱼…'
+    : state.pointerLocked ? '鼠标已锁定' : state.compatMode ? '兼容模式' : '鼠标已释放');
 }
 
 async function requestLookLock(): Promise<void> {
-  if (!state.spotId || state.pointerLocked || state.compatMode || state.modal.kind !== null) {
+  if (!state.spotId || state.pointerLocked || state.compatMode || state.modal.kind !== null || state.cinematic) {
     return;
   }
   try {
@@ -1051,12 +1125,13 @@ async function requestLookLock(): Promise<void> {
  * over the water to look around, and hold the left button while dragging to swing.
  */
 function enableCompatMode(): void {
-  if (!state.spotId || state.modal.kind !== null || state.compatMode) {
+  if (!state.spotId || state.modal.kind !== null || state.compatMode || state.cinematic) {
     return;
   }
   state.pointerLocked = false;
   state.compatMode = true;
   state.spotEngaged = true;
+  stopSwingFrame();
   state.gesture = null;
   state.holding = false;
   scene.cancelCharge();
@@ -1079,6 +1154,7 @@ function handlePointerLockChange(): void {
   }
   state.pointerLocked = false;
   // Releasing the cursor must never leave a hidden swing or reel input active.
+  stopSwingFrame();
   state.gesture = null;
   scene.cancelCharge();
   if (state.holding) {
@@ -1169,6 +1245,9 @@ function selectedGesturePower(): number {
 function updateGestureHud(): void {
   const power = clamp(selectedGesturePower(), 0, 1);
   const percent = Math.round(power * 100);
+  const gestureActive = Boolean(state.gesture?.active);
+  const gesturePhase = state.gesture?.phase;
+  const usingLastCast = !gestureActive && state.lastCast !== null;
   const fill = byId('gesture-fill');
   fill.style.width = `${percent}%`;
   setText(byId('gesture-power-value'), `${percent}%`);
@@ -1178,8 +1257,14 @@ function updateGestureHud(): void {
   }
   const panel = byId('gesture-panel');
   panel.classList.toggle('is-valid', power >= minSwingPower());
-  panel.classList.toggle('is-charging', Boolean(state.gesture?.active));
-  const usingLastCast = !state.gesture?.active && state.lastCast !== null;
+  panel.classList.toggle('is-charging', gestureActive);
+  panel.classList.toggle('is-recoil', gestureActive && gesturePhase === 'recoil');
+  const inSweetWindow = gestureActive && power >= SWING_SWEET_MIN;
+  panel.classList.toggle('is-sweet', inSweetWindow);
+  byId('reticle').classList.toggle('is-sweet', inSweetWindow);
+  setText(byId('gesture-phase-label'), gestureActive
+    ? (gesturePhase === 'recoil' ? '回收中' : '甩出中')
+    : (usingLastCast ? '上次落点' : '按住蓄力'));
   const distance = usingLastCast && state.lastCast
     ? state.lastCast.distanceMeters
     : distanceForPower(power);
@@ -1226,13 +1311,15 @@ function updateLiveHints(now: number): void {
   }
   const hint = byId('hud-hint');
   const input = byId('hud-input-state');
-  setText(input, !state.pointerLocked && !state.compatMode
-    ? '鼠标已释放'
-    : state.gesture?.active
-      ? '挥竿蓄力中'
-      : state.holding
-        ? '收线中'
-        : state.compatMode ? '兼容模式' : '鼠标已锁定');
+  setText(input, state.cinematic
+    ? '正在收鱼…'
+    : !state.pointerLocked && !state.compatMode
+      ? '鼠标已释放'
+      : state.gesture?.active
+        ? (state.gesture.phase === 'recoil' ? '回收时机' : '挥竿甩出中')
+        : state.holding
+          ? '收线中'
+          : state.compatMode ? '兼容模式' : '鼠标已锁定');
   if (state.phase === 'IDLE') {
     if (state.pendingAction === 'CAST') {
       setText(hint, '正在甩竿…');
@@ -1241,11 +1328,19 @@ function updateLiveHints(now: number): void {
       if (remain > 0) {
         setText(hint, `整理鱼线… ${(remain / 1000).toFixed(1)} 秒后就绪`);
       } else if (state.gesture?.active) {
-        setText(hint, state.gesture.power >= minSwingPower() ? '松开左键完成抛投 · 幅度越大越远' : '继续挥动鼠标，幅度再大一些');
+        if (state.gesture.phase === 'recoil') {
+          setText(hint, state.gesture.power >= SWING_SWEET_MIN
+            ? '回收中 · 就是现在，松开左键！'
+            : '正在回收 · 在绿色窗口松手才能更远');
+        } else {
+          setText(hint, state.gesture.power >= minSwingPower()
+            ? '继续甩出，到最远点后会自动回收 · 在绿色窗口松手'
+            : '继续挥动鼠标，幅度再大一些');
+        }
       } else {
         setText(hint, state.compatMode
-          ? '兼容模式：在水面移动鼠标环顾，按住左键拖动甩竿'
-          : '按住左键并移动鼠标甩竿 · 幅度越大越远');
+          ? '兼容模式：按住左键拖动甩出，到顶回收后在绿区松手'
+          : '按住左键甩出 · 到最远点回摆时在绿色窗口松手');
       }
     }
   } else if (state.phase === 'CASTING') {
@@ -1286,6 +1381,7 @@ function cancelGestureIfAny(): void {
   if (!state.gesture?.active) {
     return;
   }
+  stopSwingFrame();
   state.gesture = null;
   scene.cancelCharge();
   updateGestureHud();
@@ -1297,6 +1393,7 @@ function finishSwingGesture(): void {
   if (!gesture?.active) {
     return;
   }
+  stopSwingFrame();
   state.gesture = null;
   state.lastGesturePower = gesture.power;
   const catalog = state.catalog;
@@ -1344,6 +1441,10 @@ function openModal(kind: 'shop' | 'anglers'): void {
   if (!state.player) {
     return;
   }
+  if (state.cinematic) {
+    showToast('正在把鱼拉出水面，稍等一下。', 'info', 1800);
+    return;
+  }
   if (state.phase !== 'IDLE' || state.pendingAction !== null) {
     showToast('请先完成这一竿，再打开面板。', 'warn');
     return;
@@ -1360,9 +1461,17 @@ function closeModal(): void {
   if (state.modal.kind === null) {
     return;
   }
+  const wasCatch = state.modal.kind === 'catch';
   state.modal.kind = null;
   state.catchResult = null;
   renderModal();
+  // The landed fish disappears with the summary; the rod is ready for the next swing.
+  if (wasCatch) {
+    state.lastCast = null;
+    state.lastGesturePower = 0;
+    scene.setFishingPhase('idle');
+    updateGestureHud();
+  }
 }
 
 function renderModal(): void {
@@ -1558,6 +1667,8 @@ function handleSocketStatus(status: SocketStatus): void {
   } else if (status === 'open') {
     showConnectionOverlay('已连上渔港，正在核对你的渔夫档案…');
   } else if (status === 'reconnecting') {
+    cancelCatchPresentation();
+    stopSwingFrame();
     state.playTimeRunning = false;
     state.holding = false;
     state.compatMode = false;
@@ -1664,6 +1775,8 @@ function handleFightStart(message: Incoming): void {
   state.gesture = null;
   scene.setFishingPhase('fighting');
   scene.setReeling(false);
+  scene.setHookedFish(message.fish as Fish);
+  scene.setFightProgress(0);
   renderHudPhase();
 }
 
@@ -1674,6 +1787,7 @@ function handleFightTick(message: Incoming): void {
   state.fighting.tension = Number(message.tension ?? state.fighting.tension);
   state.fighting.progress = Number(message.progress ?? state.fighting.progress);
   state.fighting.reeling = Boolean(message.reeling);
+  scene.setFightProgress(state.fighting.progress);
   updateFightUi();
   updateLiveHints(serverNow());
 }
@@ -1696,13 +1810,28 @@ function handleCaught(message: Incoming): void {
   state.lastGesturePower = result.castPowerPermille / 1000;
   updatePlayer(result.player);
   state.catchResult = result;
-  state.modal.kind = 'catch';
   scene.setReeling(false);
-  scene.setFishingPhase('idle');
+  scene.beginCatchShow(result.fish);
   scene.exitPointerLock();
+  state.cinematic = true;
+  state.modal.kind = null;
   renderHeader();
   renderHudPhase();
-  renderModal();
+  updatePointerOverlay();
+  const token = ++catchPresentationToken;
+  if (catchPresentationTimer !== null) {
+    window.clearTimeout(catchPresentationTimer);
+  }
+  catchPresentationTimer = window.setTimeout(() => {
+    catchPresentationTimer = null;
+    if (token !== catchPresentationToken) {
+      return;
+    }
+    state.cinematic = false;
+    state.modal.kind = 'catch';
+    renderModal();
+    updatePointerOverlay();
+  }, CATCH_PRESENTATION_MS);
   void refreshAnglers();
 }
 
@@ -1718,7 +1847,7 @@ function handleEscaped(message: Incoming): void {
   state.lastCast = null;
   state.lastGesturePower = 0;
   scene.setReeling(false);
-  scene.setFishingPhase('idle');
+  scene.playEscape();
   renderHudPhase();
   updatePointerOverlay();
   showToast(String(message.message ?? '鱼儿溜走了，再甩一竿吧。'), 'warn', 3600);
@@ -1836,7 +1965,7 @@ function isUiInteractionTarget(target: EventTarget | null): boolean {
 }
 
 function handleMouseMove(event: MouseEvent): void {
-  if ((!state.pointerLocked && !state.compatMode) || state.modal.kind !== null || !state.spotId) {
+  if ((!state.pointerLocked && !state.compatMode) || state.modal.kind !== null || state.cinematic || !state.spotId) {
     return;
   }
   const dx = event.movementX || 0;
@@ -1846,6 +1975,14 @@ function handleMouseMove(event: MouseEvent): void {
   }
   if (state.gesture?.active) {
     const gesture = state.gesture;
+    // While swinging, the view still follows the mouse but at a calmer ratio.
+    if (state.pointerLocked) {
+      scene.look(dx * SWING_LOOK_SENSITIVITY_RATIO, dy * SWING_LOOK_SENSITIVITY_RATIO);
+    }
+    if (gesture.phase === 'recoil') {
+      updateLiveHints(serverNow());
+      return;
+    }
     gesture.sumX += dx;
     gesture.sumY += dy;
     const extent = Math.hypot(gesture.sumX, gesture.sumY);
@@ -1858,13 +1995,18 @@ function handleMouseMove(event: MouseEvent): void {
     byId('reticle').classList.toggle('is-charging', gesture.power >= minSwingPower());
     updateGestureHud();
     updateLiveHints(serverNow());
+    if (gesture.power >= 1) {
+      gesture.phase = 'recoil';
+      gesture.recoilStartedAtMs = performance.now();
+      startSwingFrame();
+    }
   } else if (state.pointerLocked || !isUiInteractionTarget(event.target)) {
     scene.look(dx, dy);
   }
 }
 
 function handleMouseDown(event: MouseEvent): void {
-  if (event.button !== 0 || state.modal.kind !== null || !state.spotId) {
+  if (event.button !== 0 || state.modal.kind !== null || state.cinematic || !state.spotId) {
     return;
   }
   if (!state.pointerLocked && (!state.compatMode || isUiInteractionTarget(event.target))) {
@@ -1879,7 +2021,15 @@ function handleMouseDown(event: MouseEvent): void {
       return;
     }
     event.preventDefault();
-    state.gesture = { active: true, sumX: 0, sumY: 0, peakPx: 0, power: 0 };
+    state.gesture = {
+      active: true,
+      phase: 'outbound',
+      sumX: 0,
+      sumY: 0,
+      peakPx: 0,
+      power: 0,
+      recoilStartedAtMs: 0,
+    };
     state.lastGesturePower = 0;
     state.lastCast = null;
     scene.setCastCharge(0, true);
@@ -1969,6 +2119,10 @@ function handleDocumentClick(event: MouseEvent): void {
     case 'open-shop-from-catch':
       state.modal.kind = null;
       state.catchResult = null;
+      state.lastCast = null;
+      state.lastGesturePower = 0;
+      scene.setFishingPhase('idle');
+      updateGestureHud();
       state.modal.shopFilter = 'ROD';
       openModal('shop');
       break;
@@ -2092,12 +2246,18 @@ function exposeTestApi(): void {
       pointerLocked: state.pointerLocked,
       compatMode: state.compatMode,
       gesture: state.gesture ? { ...state.gesture } : null,
+      gesturePhase: state.gesture?.phase ?? null,
+      sweetWindow: Boolean(state.gesture?.active && state.gesture.power >= SWING_SWEET_MIN),
+      swingSensitivityRatio: SWING_LOOK_SENSITIVITY_RATIO,
+      cinematic: state.cinematic,
+      modalKind: state.modal.kind,
       lastGesturePower: state.lastGesturePower,
       lastCast: state.lastCast ? { ...state.lastCast } : null,
       ready: state.phase === 'IDLE' && state.pendingAction === null && serverNow() >= state.readyAtMs,
       anglersLoaded: state.anglersLoaded,
       anglerCount: state.anglers?.totalAnglers ?? 0,
     }),
+    getStruggleProfiles: () => scene.getStruggleProfiles(),
   };
   (window as unknown as { __tideHarbor?: typeof debugApi }).__tideHarbor = debugApi;
 }
