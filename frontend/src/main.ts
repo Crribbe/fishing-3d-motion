@@ -2,6 +2,13 @@ import './styles.css';
 import { HarborScene } from './scene';
 import { ICON, icon, type IconName } from './icons';
 import {
+  ControllerBridge,
+  controllerUrlFromQuery,
+  defaultControllerUrl,
+  type ControllerEventMessage,
+  type ControllerStatusMessage,
+} from './controllerBridge';
+import {
   SLOT_ENGLISH,
   SLOT_ICONS,
   SLOT_LABELS,
@@ -1103,9 +1110,10 @@ function updatePointerOverlay(): void {
   setText(byId('capture-title'), title);
   setText(byId('capture-desc'), desc);
   setText(byId('btn-lock-pointer'), engaged ? '继续垂钓' : '进入第一视角');
+  const controllerLabel = controllerInputLabel();
   setText(byId('hud-input-state'), state.cinematic
     ? '正在收鱼…'
-    : state.pointerLocked ? '鼠标已锁定' : state.compatMode ? '兼容模式' : '鼠标已释放');
+    : controllerLabel ?? (state.pointerLocked ? '鼠标已锁定' : state.compatMode ? '兼容模式' : '鼠标已释放'));
 }
 
 async function requestLookLock(): Promise<void> {
@@ -1311,15 +1319,26 @@ function updateLiveHints(now: number): void {
   }
   const hint = byId('hud-hint');
   const input = byId('hud-input-state');
-  setText(input, state.cinematic
-    ? '正在收鱼…'
-    : !state.pointerLocked && !state.compatMode
-      ? '鼠标已释放'
-      : state.gesture?.active
-        ? (state.gesture.phase === 'recoil' ? '回收时机' : '挥竿甩出中')
-        : state.holding
-          ? '收线中'
-          : state.compatMode ? '兼容模式' : '鼠标已锁定');
+  const controllerLabel = controllerInputLabel();
+  let inputText: string;
+  if (state.cinematic) {
+    inputText = '正在收鱼…';
+  } else if (controllerLabel) {
+    inputText = controllerLabel;
+  } else if (!state.pointerLocked && !state.compatMode) {
+    inputText = '鼠标已释放';
+  } else if (state.gesture?.active) {
+    inputText = state.gesture.phase === 'recoil' ? '回收时机' : '挥竿甩出中';
+  } else if (state.holding) {
+    inputText = '收线中';
+  } else if (state.compatMode) {
+    inputText = '兼容模式';
+  } else {
+    inputText = '鼠标已锁定';
+  }
+  setText(input, inputText);
+  // 体感手柄连上后，提示文案切换成手机动作（鼠标操作依然可用）
+  const motion = controllerState.linkUp;
   if (state.phase === 'IDLE') {
     if (state.pendingAction === 'CAST') {
       setText(hint, '正在甩竿…');
@@ -1337,6 +1356,8 @@ function updateLiveHints(now: number): void {
             ? '继续甩出，到最远点后会自动回收 · 在绿色窗口松手'
             : '继续挥动鼠标，幅度再大一些');
         }
+      } else if (motion) {
+        setText(hint, '挥动手机甩竿 · 甩得越猛落点越远');
       } else {
         setText(hint, state.compatMode
           ? '兼容模式：按住左键拖动甩出，到顶回收后在绿区松手'
@@ -1344,17 +1365,20 @@ function updateLiveHints(now: number): void {
       }
     }
   } else if (state.phase === 'CASTING') {
-    setText(hint, '静候鱼讯 · 浮漂沉下去时点击左键提竿');
+    setText(hint, motion ? '静候鱼讯 · 浮漂沉下去时甩手机提竿' : '静候鱼讯 · 浮漂沉下去时点击左键提竿');
   } else if (state.phase === 'BITE') {
     const remain = Math.max(0, state.biteDeadlineAtMs - now);
-    setText(hint, remain > 0 ? `点击左键提竿 · 剩余 ${(remain / 1000).toFixed(2)} 秒` : '慢了一步…');
+    const action = motion ? '甩手机提竿' : '点击左键提竿';
+    setText(hint, remain > 0 ? `${action} · 剩余 ${(remain / 1000).toFixed(2)} 秒` : '慢了一步…');
   } else {
-    setText(hint, state.holding ? '收线中 · 松开左键泄力' : '按住左键收线 · 松开左键泄力');
+    setText(hint, motion
+      ? (state.holding ? '收线中 · 停手泄力' : '转动手腕收线 · 停手泄力')
+      : (state.holding ? '收线中 · 松开左键泄力' : '按住左键收线 · 松开左键泄力'));
   }
 }
 
-function startHold(): void {
-  if ((!state.pointerLocked && !state.compatMode) || state.spotId === null || state.phase !== 'FIGHTING' || state.holding) {
+function startHold(fromController = false): void {
+  if ((!fromController && !state.pointerLocked && !state.compatMode) || state.spotId === null || state.phase !== 'FIGHTING' || state.holding) {
     return;
   }
   state.holding = true;
@@ -1955,6 +1979,185 @@ function handleServerMessage(message: Incoming): void {
 }
 
 // ---------------------------------------------------------------------------
+// Motion controller bridge (phone -> PC receiver ws?role=game -> game commands)
+// ---------------------------------------------------------------------------
+// 控制器 PC 服务（controller/pc-receiver-demo/server.py）识别出 cast / lift / reel 后
+// 通过 ws?role=game 推给本页面。这里把动作事件翻译成与鼠标输入相同的游戏指令：
+//   cast → CAST{spotId, powerPermille}（力度取 detail.power_permille）
+//   lift → STRIKE（只在 BITE 窗口内）
+//   reel phase=start/stop → REEL_START / REEL_STOP（FIGHTING 时按住 / 松开）
+// 对接说明见 docs/hardware/game-integration.md。
+
+const controllerState = {
+  linkUp: false,          // 游戏页面 ↔ 控制器服务 的 WebSocket 是否已连上
+  phoneConnected: false,  // 手机是否已连到控制器服务
+  device: null as string | null,
+  lastEvent: null as { name: string; phase: string | null; at: number } | null,
+};
+let controllerBridge: ControllerBridge | null = null;
+
+/** HUD 输入状态栏上的体感状态；未连接时返回 null（沿用原来的鼠标文案） */
+function controllerInputLabel(): string | null {
+  if (!controllerState.linkUp) {
+    return null;
+  }
+  return controllerState.phoneConnected ? '体感手柄在线' : '体感手柄 · 等待手机';
+}
+
+function updateControllerButton(): void {
+  const button = byId('btn-controller');
+  button.classList.toggle('is-connected', controllerState.linkUp);
+  button.setAttribute('aria-pressed', String(controllerState.linkUp));
+  setText(button.querySelector<HTMLElement>('.btn-label'), controllerState.linkUp ? '体感已连接' : '体感手柄');
+  if (controllerBridge) {
+    button.title = controllerState.linkUp
+      ? `体感手柄已连接${controllerState.device ? `（${controllerState.device}）` : ''} · 点击断开`
+      : `点击连接体感手柄（${controllerBridge.endpoint}）`;
+  }
+}
+
+function connectController(url?: string): void {
+  if (!controllerBridge) {
+    controllerBridge = new ControllerBridge({
+      onLinkChange: handleControllerLinkChange,
+      onStatus: handleControllerStatus,
+      onEvent: handleControllerEvent,
+    }, url ?? defaultControllerUrl());
+  }
+  controllerBridge.connect(url);
+  updateControllerButton();
+  updatePointerOverlay();
+  updateLiveHints(serverNow());
+}
+
+function disconnectController(): void {
+  controllerBridge?.disconnect();
+  updateControllerButton();
+  updatePointerOverlay();
+  updateLiveHints(serverNow());
+}
+
+function toggleController(): void {
+  if (controllerBridge?.active) {
+    disconnectController();
+    showToast('已断开体感手柄。', 'info', 2000);
+  } else {
+    connectController();
+    showToast(`正在连接体感手柄…（${controllerBridge?.endpoint ?? defaultControllerUrl()}）`, 'info', 2400);
+  }
+}
+
+function handleControllerLinkChange(up: boolean): void {
+  controllerState.linkUp = up;
+  if (!up) {
+    controllerState.phoneConnected = false;
+    controllerState.device = null;
+    // 联机中断时松开收线，避免游戏一直停在 REEL_START
+    if (state.holding) {
+      stopHold();
+    }
+  } else if (controllerBridge) {
+    showToast(`体感手柄已连接（${controllerBridge.endpoint}）`, 'success', 2400);
+  }
+  updateControllerButton();
+  updatePointerOverlay();
+  updateLiveHints(serverNow());
+}
+
+function handleControllerStatus(status: ControllerStatusMessage): void {
+  controllerState.phoneConnected = status.phoneConnected;
+  controllerState.device = status.device;
+  updateControllerButton();
+  updateLiveHints(serverNow());
+}
+
+function controllerPowerPermille(event: ControllerEventMessage): number {
+  const minPermille = state.catalog?.castMinPowerPermille ?? 120;
+  const raw = Number(event.detail.power_permille);
+  if (Number.isFinite(raw) && raw > 0) {
+    return clamp(Math.round(raw), minPermille, 1000);
+  }
+  return Math.max(minPermille, 600); // 没有 power_permille 的事件（旧版控制器 / ML 事件）用中等力度兜底
+}
+
+function handleControllerCast(event: ControllerEventMessage): void {
+  if (!state.spotId || state.cinematic) {
+    return;
+  }
+  // 渔获结算弹窗打开时，挥一下手机 = 点「继续垂钓」
+  if (state.modal.kind === 'catch') {
+    closeModal();
+    return;
+  }
+  if (state.modal.kind !== null) {
+    return;
+  }
+  if (state.phase !== 'IDLE' || state.pendingAction !== null || state.gesture?.active) {
+    return;
+  }
+  if (serverNow() < state.readyAtMs) {
+    return;
+  }
+  // 复用鼠标甩竿的收尾路径（校验、落点预览、动画、发送 CAST 都在 finishSwingGesture）
+  const powerPermille = controllerPowerPermille(event);
+  const power = powerPermille / 1000;
+  stopSwingFrame();
+  state.gesture = {
+    active: true,
+    phase: 'outbound',
+    sumX: 0,
+    sumY: 0,
+    peakPx: 0,
+    power,
+    recoilStartedAtMs: 0,
+  };
+  state.lastGesturePower = power;
+  state.lastCast = null;
+  scene.setCastCharge(power, true);
+  updateGestureHud();
+  finishSwingGesture();
+}
+
+function handleControllerLift(): void {
+  if (!state.spotId || state.modal.kind !== null || state.cinematic) {
+    return;
+  }
+  if (state.pendingAction !== null || state.phase !== 'BITE') {
+    return;
+  }
+  const now = serverNow();
+  if (now > state.biteDeadlineAtMs) {
+    return;
+  }
+  if (socket.send({ type: 'STRIKE' })) {
+    state.pendingAction = 'STRIKE';
+    updateLiveHints(now);
+  }
+}
+
+function handleControllerReel(phase: string | null): void {
+  if (!state.spotId || state.modal.kind !== null || state.cinematic || state.phase !== 'FIGHTING') {
+    return;
+  }
+  if (phase === 'start') {
+    startHold(true);
+  } else if (phase === 'stop') {
+    stopHold();
+  }
+}
+
+function handleControllerEvent(event: ControllerEventMessage): void {
+  controllerState.lastEvent = { name: event.name, phase: event.phase, at: Date.now() };
+  if (event.name === 'cast') {
+    handleControllerCast(event);
+  } else if (event.name === 'lift') {
+    handleControllerLift();
+  } else if (event.name === 'reel') {
+    handleControllerReel(event.phase);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Pointer-lock mouse input
 // ---------------------------------------------------------------------------
 
@@ -2194,6 +2397,9 @@ function bindEvents(): void {
   byId('btn-logout').addEventListener('click', () => {
     void handleLogout();
   });
+  byId('btn-controller').addEventListener('click', () => {
+    toggleController();
+  });
   byId('pointer-capture').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
@@ -2258,6 +2464,14 @@ function exposeTestApi(): void {
       anglerCount: state.anglers?.totalAnglers ?? 0,
     }),
     getStruggleProfiles: () => scene.getStruggleProfiles(),
+    getControllerState: () => ({
+      active: controllerBridge?.active ?? false,
+      linkUp: controllerState.linkUp,
+      phoneConnected: controllerState.phoneConnected,
+      device: controllerState.device,
+      endpoint: controllerBridge?.endpoint ?? null,
+      lastEvent: controllerState.lastEvent ? { ...controllerState.lastEvent } : null,
+    }),
   };
   (window as unknown as { __tideHarbor?: typeof debugApi }).__tideHarbor = debugApi;
 }
@@ -2276,6 +2490,11 @@ function boot(): void {
   });
   setAuthMode('login');
   bindEvents();
+  // ?controller=1 或 ?controller=wss://host:8443/ws 时自动连接体感手柄；默认不连（点顶栏按钮手动连）
+  const controllerUrl = controllerUrlFromQuery(window.location.search);
+  if (controllerUrl) {
+    connectController(controllerUrl);
+  }
   document.body.dataset.view = 'auth';
   const savedToken = readStoredToken();
   if (savedToken) {

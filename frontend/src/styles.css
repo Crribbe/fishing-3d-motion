@@ -816,6 +816,32 @@ input:focus-visible {
   height: 1rem;
 }
 
+/* 顶栏「体感手柄」按钮：右上角小圆点表示与控制器服务的连接状态 */
+.btn-controller {
+  position: relative;
+}
+
+.btn-controller .controller-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.28);
+  transition: background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.btn-controller.is-connected {
+  border-color: rgba(89, 224, 192, 0.45);
+  color: #eafff8;
+}
+
+.btn-controller.is-connected .controller-dot {
+  background: var(--mint);
+  box-shadow: 0 0 0 3px rgba(89, 224, 192, 0.18);
+}
+
 .topbar-divider {
   width: 1px;
   height: 25px;
