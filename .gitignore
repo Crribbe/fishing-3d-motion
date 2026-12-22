@@ -118,7 +118,11 @@ pnpm-debug.log*
 # 录制会话数据（离线调参用，量大会膨胀仓库，不入库）
 recordings/
 # 阈值扫描生成的参数覆盖文件（调参结果如需固化，人工复制进 config.py）
-gesture/config.json
+controller/pc-receiver-demo/gesture/config.json
+# ML 训练产物与合成自测数据（可重训，不入库）
+controller/pc-receiver-demo/ml/models/
+controller/pc-receiver-demo/ml/models_cnn/
+recordings_synth/
 
 # ---------- 说明 ----------
 # 图片 / 音频 / 视频 / 3D 模型 / pptx 等大体积素材不在此忽略，

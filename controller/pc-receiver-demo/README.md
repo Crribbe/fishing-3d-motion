@@ -184,6 +184,20 @@ python -m gesture.sweep recordings/<时间戳>/session-1.csv --labels recordings
 python -m gesture.test_detectors    # 15 个合成数据用例（姿态/抛竿/提竿/收线/噪声）
 ```
 
+### ML 手势分类器（阶段二·ML）
+
+规则状态机之外的第二条识别路线（详见 `ml/README.md` 与 `docs/hardware/ml-design.md`）：
+
+```bash
+pip install -r ml/requirements-ml.txt          # numpy + scikit-learn（CNN 另需 torch）
+python -m ml.synth --out recordings_synth      # 没有真机数据时先合成数据自测
+python -m ml.train --recordings recordings --model rf      # 用真机录制训练 → ml/models/
+python -m ml.evaluate --recordings recordings --model-dir ml/models --continuous
+
+# 启用 ML 主识别（规则状态机作为兜底：ML 加载/推理失败自动回退规则）
+python server.py --ml-model ml/models
+```
+
 ## 常见问题
 
 | 现象 | 原因 / 解决 |

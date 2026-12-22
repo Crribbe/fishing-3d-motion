@@ -56,7 +56,8 @@ DEFAULT_RECORD_DIR = BASE_DIR / "recordings"
 app = FastAPI(title="Fishing Controller PC Receiver", version="0.2.0")
 
 # 运行时信息：main() 启动时写入，/api/info 会用到
-_runtime: dict[str, object] = {"ssl": False, "port": 8443, "record_dir": None, "label_path": None}
+_runtime: dict[str, object] = {"ssl": False, "port": 8443, "record_dir": None,
+                               "label_path": None, "ml_model_dir": None}
 
 
 class Subscriber:
@@ -251,6 +252,15 @@ async def _handle_phone(websocket: WebSocket) -> None:
     recorder: SessionRecorder | None = None
     session_index = _next_session_index()
 
+    # ML 主识别（可选）：--ml-model 指定模型目录；加载失败自动回退纯规则识别
+    ml_recognizer = None
+    if _runtime.get("ml_model_dir"):
+        try:
+            from ml.recognize import MLRecognizer
+            ml_recognizer = MLRecognizer(str(_runtime["ml_model_dir"]))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[ml] 加载 ML 模型失败，回退规则识别: {exc}", file=sys.stderr)
+
     if _runtime["record_dir"] is not None:
         recorder = SessionRecorder(Path(str(_runtime["record_dir"])), session_index, cfg)
 
@@ -288,6 +298,8 @@ async def _handle_phone(websocket: WebSocket) -> None:
                 hub.device_by_ws[websocket] = device
                 pipeline.device = device
                 pipeline.reset()
+                if ml_recognizer is not None:
+                    ml_recognizer.reset()
                 if recorder is not None:
                     recorder.set_hello(device, str(message.get("ua") or "")[:200])
                 hub.broadcast_status()
@@ -310,6 +322,19 @@ async def _handle_phone(websocket: WebSocket) -> None:
             # 姿态/动作管线（motion / orient / calib 都喂进去）
             if mtype in ("motion", "orient", "calib"):
                 broadcast_msgs, direct_msgs, record_only = pipeline.feed(message, pc_t)
+                # ML 主识别：成功时用 ML 事件替换规则事件（pose 等其它消息照旧）；异常则回退规则
+                if ml_recognizer is not None and mtype == "motion":
+                    try:
+                        ml_events = ml_recognizer.on_motion(message.get("acc"), message.get("rot"), pc_t)
+                    except Exception as exc:  # noqa: BLE001
+                        print(f"[ml] 推理异常，本连接回退规则识别: {exc}", file=sys.stderr)
+                        ml_recognizer = None
+                    else:
+                        broadcast_msgs = [m for m in broadcast_msgs if m.get("type") != "event"]
+                        record_only = [m for m in record_only if m.get("type") != "event"]
+                        for ev in ml_events:
+                            broadcast_msgs.append(pipeline.assemble_event(
+                                ev["name"], ev["t"], ev["confidence"], ev["detail"]))
                 for msg in broadcast_msgs:
                     hub.broadcast(msg)
                 for msg in direct_msgs:
@@ -383,7 +408,8 @@ def _ensure_utf8_stdio() -> None:
             pass
 
 
-def _print_banner(use_ssl: bool, port: int, record_dir: Path | None) -> None:
+def _print_banner(use_ssl: bool, port: int, record_dir: Path | None,
+                  ml_model_dir: str | None = None) -> None:
     scheme = "https" if use_ssl else "http"
     print()
     print("=" * 68)
@@ -395,6 +421,8 @@ def _print_banner(use_ssl: bool, port: int, record_dir: Path | None) -> None:
     print(" （若列了多个地址，手机用 Wi-Fi 网卡那个 192.168.x.x 的地址）")
     if record_dir is not None:
         print(f" 录制目录:     {record_dir}")
+    if ml_model_dir:
+        print(f" ML 手势模型:  {ml_model_dir}（ML 主识别，规则状态机兜底）")
     if not use_ssl:
         print()
         print(" ⚠ 当前未启用 HTTPS（未找到证书或指定了 --no-ssl）。")
@@ -414,6 +442,8 @@ def main() -> None:
     parser.add_argument("--no-ssl", action="store_true", help="强制用 HTTP 启动（仅本机调试）")
     parser.add_argument("--record", action="store_true", help="录制会话数据（供回放/调参）")
     parser.add_argument("--record-dir", default=str(DEFAULT_RECORD_DIR), help="录制目录")
+    parser.add_argument("--ml-model", default=None,
+                        help="启用 ML 手势分类器：模型目录（如 ml/models，含 meta.json）；不传则只用规则状态机")
     args = parser.parse_args()
 
     cert, key = Path(args.cert), Path(args.key)
@@ -421,6 +451,7 @@ def main() -> None:
 
     _runtime["ssl"] = use_ssl
     _runtime["port"] = args.port
+    _runtime["ml_model_dir"] = args.ml_model
     record_dir = None
     if args.record:
         record_dir = new_session_dir(Path(args.record_dir))
@@ -429,7 +460,7 @@ def main() -> None:
         labels_path.write_text("pc_t_ms,gesture,note\n", encoding="utf-8")
         _runtime["label_path"] = str(labels_path)
 
-    _print_banner(use_ssl, args.port, record_dir)
+    _print_banner(use_ssl, args.port, record_dir, args.ml_model)
 
     uvicorn.run(
         app,

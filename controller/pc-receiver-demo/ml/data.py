@@ -1,0 +1,202 @@
+"""录制数据 → ML 数据集（窗口 + 标签 + 分组）。
+
+输入是 `server.py --record` 的产物：
+    recordings/<时间戳>/session-1.csv   （type=motion 的行取 acc_xyz / rot_alpha/beta/gamma）
+    recordings/<时间戳>/labels.csv      （pc_t_ms,gesture,note；gesture ∈ cast/lift/reel_start/reel_stop）
+
+处理步骤：
+1. 按 pc_t_ms 线性插值重采样到统一 60 Hz；
+2. **尾随窗口**（窗口以样本时刻为结尾、向前取 90 样本）——与线上推理的环形缓冲一致：
+   cast / lift 取「打点时刻结束」的窗口；reel 在 reel_start→reel_stop 间每 hop 取一个结尾时刻；
+   idle 取与任何手势窗口都不重叠的窗口（默认每 200ms 一个）；
+3. 按 session 名字分组（GroupKFold 用，防同一段手势的窗口跨训练/验证集泄漏）。
+"""
+from __future__ import annotations
+
+import csv
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from .features import WINDOW, HOP
+
+SAMPLE_HZ = 60.0
+
+
+@dataclass
+class Session:
+    name: str
+    t_ms: np.ndarray                       # (N,) pc_t_ms
+    acc: np.ndarray                        # (N, 3) m/s²（含重力）
+    rot: np.ndarray                        # (N, 3) °/s（alpha, beta, gamma）
+    labels: list[dict] = field(default_factory=list)   # [{"t": ms, "gesture": str}]
+
+
+def discover_sessions(root: Path) -> list[tuple[str, Path, Path | None]]:
+    """找出 recordings 根目录下的全部录制会话。
+
+    支持两种布局：
+    - recordings/<时间戳>/session-*.csv + labels.csv（server.py --record 的产物）
+    - 直接传一个含 session-*.csv 的目录
+    """
+    root = Path(root)
+    out: list[tuple[str, Path, Path | None]] = []
+    if any(root.glob("session-*.csv")):
+        labels = root / "labels.csv" if (root / "labels.csv").exists() else None
+        for csv_path in sorted(root.glob("session-*.csv")):
+            out.append((f"{root.name}/{csv_path.stem}", csv_path, labels))
+        return out
+    for d in sorted(p for p in root.iterdir() if p.is_dir()):
+        csv_files = sorted(d.glob("session-*.csv"))
+        if not csv_files:
+            continue
+        labels = d / "labels.csv" if (d / "labels.csv").exists() else None
+        for csv_path in csv_files:
+            out.append((f"{d.name}/{csv_path.stem}", csv_path, labels))
+    return out
+
+
+def load_session(name: str, csv_path: Path, labels_path: Path | None = None) -> Session:
+    """读一个 session-*.csv（只取 type=motion 的行）+ 可选的 labels.csv。"""
+    t_list: list[float] = []
+    acc_list: list[tuple[float, float, float]] = []
+    rot_list: list[tuple[float, float, float]] = []
+    with open(csv_path, newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            if row.get("type") != "motion":
+                continue
+            try:
+                t_list.append(float(row["pc_t_ms"]))
+                acc_list.append((float(row["acc_x"]), float(row["acc_y"]), float(row["acc_z"])))
+                rot_list.append((float(row["rot_alpha"]), float(row["rot_beta"]), float(row["rot_gamma"])))
+            except (KeyError, TypeError, ValueError):
+                continue
+
+    labels: list[dict] = []
+    if labels_path is not None and Path(labels_path).exists():
+        with open(labels_path, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                g = (row.get("gesture") or "").strip()
+                if g not in ("cast", "lift", "reel_start", "reel_stop"):
+                    continue
+                try:
+                    labels.append({"t": float(row["pc_t_ms"]), "gesture": g})
+                except (KeyError, TypeError, ValueError):
+                    continue
+    labels.sort(key=lambda d: d["t"])
+
+    t = np.asarray(t_list, dtype=np.float64)
+    acc = np.asarray(acc_list, dtype=np.float64).reshape(-1, 3)
+    rot = np.asarray(rot_list, dtype=np.float64).reshape(-1, 3)
+    if len(t) > 1 and np.any(np.diff(t) < 0):
+        order = np.argsort(t, kind="stable")
+        t, acc, rot = t[order], acc[order], rot[order]
+    return Session(name=name, t_ms=t, acc=acc, rot=rot, labels=labels)
+
+
+def resample(session: Session, hz: float = SAMPLE_HZ) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """线性插值重采样到固定 60Hz 网格。返回 (t_grid_sec, acc_r, rot_r, t0_ms)。"""
+    if len(session.t_ms) < 2:
+        return np.zeros(0), np.zeros((0, 3)), np.zeros((0, 3)), 0.0
+    t0 = float(session.t_ms[0])
+    t_rel = (session.t_ms - t0) / 1000.0
+    n = int((t_rel[-1] - t_rel[0]) * hz) + 1
+    t_grid = np.arange(n) / hz
+    acc_r = np.stack([np.interp(t_grid, t_rel, session.acc[:, i]) for i in range(3)], axis=1)
+    rot_r = np.stack([np.interp(t_grid, t_rel, session.rot[:, i]) for i in range(3)], axis=1)
+    return t_grid, acc_r, rot_r, t0
+
+
+def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
+                         idle_every: int = 2, margin: int = 8
+                         ) -> tuple[np.ndarray, np.ndarray]:
+    """从一个 session 截出带标签窗口。返回 (windows (n, window, 6), labels (n,) str)。"""
+    t_grid, acc, rot, t0 = resample(session)
+    n = len(t_grid)
+    if n < window:
+        return np.zeros((0, window, 6)), np.zeros((0,), dtype=object)
+    x = np.concatenate([acc, rot], axis=1)              # (n, 6)
+    half = window // 2
+
+    def idx_of(t_ms: float) -> int:
+        return int(round(((t_ms - t0) / 1000.0) * SAMPLE_HZ))
+
+    # 每个条目是 (窗口结尾样本下标 c, 标签)：窗口 = x[c - window : c]，与在线环形缓冲同构
+    picked: list[tuple[int, str]] = []
+    spans: list[tuple[int, int]] = []                    # 手势占用区间（idle 要避开）
+    labels = session.labels
+    i = 0
+    while i < len(labels):
+        g = labels[i]["gesture"]
+        idx = idx_of(labels[i]["t"])
+        if g in ("cast", "lift"):
+            picked.append((idx, g))
+            spans.append((idx - window, idx))
+            i += 1
+        elif g == "reel_start":
+            j = i + 1
+            while j < len(labels) and labels[j]["gesture"] != "reel_stop":
+                j += 1
+            if j < len(labels):
+                s_idx = idx_of(labels[i]["t"])
+                e_idx = idx_of(labels[j]["t"])
+                centers = list(range(s_idx + half, e_idx + 1, hop))
+                if not centers:
+                    centers = [(s_idx + e_idx) // 2]
+                for c in centers:
+                    picked.append((c, "reel"))
+                spans.append((s_idx, e_idx))
+                i = j + 1
+            else:
+                i += 1
+        else:                                            # 孤立的 reel_stop
+            i += 1
+
+    # idle：尾随窗口 [c-window, c] 与任何手势区间都不重叠
+    stride = hop * max(1, idle_every)
+    for c in range(window, n + 1, stride):
+        s = c - window
+        if any(not (c < gs - margin or s > ge + margin) for gs, ge in spans):
+            continue
+        picked.append((c, "idle"))
+
+    out_w: list[np.ndarray] = []
+    out_y: list[str] = []
+    for c, lab in picked:
+        s = c - window
+        e = c
+        if s < 0 or e > n:
+            continue
+        out_w.append(x[s:e])
+        out_y.append(lab)
+    if not out_w:
+        return np.zeros((0, window, 6)), np.zeros((0,), dtype=object)
+    return np.asarray(out_w, dtype=np.float64), np.asarray(out_y, dtype=object)
+
+
+def build_dataset(root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """→ windows (n, WINDOW, 6), labels (n,) str, groups (n,) str（按 session 分组）。"""
+    entries = discover_sessions(Path(root))
+    if not entries:
+        raise FileNotFoundError(f"没有在 {root} 找到 session-*.csv")
+    all_w: list[np.ndarray] = []
+    all_y: list[np.ndarray] = []
+    all_g: list[str] = []
+    for name, csv_path, labels_path in entries:
+        session = load_session(name, csv_path, labels_path)
+        w, y = windows_from_session(session)
+        if len(w) == 0:
+            continue
+        all_w.append(w)
+        all_y.append(y)
+        all_g.extend([name] * len(y))
+    if not all_w:
+        raise ValueError("找到了录制文件，但没有截出任何有效窗口（数据太短或格式不符？）")
+    return np.concatenate(all_w), np.concatenate(all_y), np.asarray(all_g, dtype=object)
+
+
+def channel_stats(windows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """6 通道的均值 / 标准差（CNN 输入标准化用）。"""
+    flat = windows.reshape(-1, windows.shape[-1])
+    return flat.mean(axis=0), flat.std(axis=0) + 1e-6
