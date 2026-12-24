@@ -65,6 +65,8 @@ class GameEndToEndTest {
 
     @BeforeEach
     void cleanGameData() {
+        jdbc.update("DELETE FROM pk_participant");
+        jdbc.update("DELETE FROM pk_match");
         jdbc.update("DELETE FROM catches");
         jdbc.update("DELETE FROM play_sessions");
         jdbc.update("DELETE FROM auth_sessions");

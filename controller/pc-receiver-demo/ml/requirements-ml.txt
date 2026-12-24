@@ -1,4 +1,6 @@
 numpy>=1.26
 scikit-learn>=1.4
-# CNN 对照模型（可选，约 200MB）：
-# torch>=2.2
+# CNN 对照模型需要 PyTorch（CPU 版约 110MB，勿从 PyPI 装带 CUDA 的大包）：
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+# 已验证：torch 2.9.1+cpu（Python 3.14 / Windows）
+# torch>=2.9

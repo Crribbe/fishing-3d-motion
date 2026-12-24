@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,9 +27,13 @@ import com.tideharbor.fishing.domain.LoadoutStats;
 import com.tideharbor.fishing.domain.SpotDef;
 import com.tideharbor.fishing.dto.CatchSettlement;
 import com.tideharbor.fishing.dto.PlayerDto;
+import com.tideharbor.fishing.pk.PkMode;
+import com.tideharbor.fishing.pk.PkOutbound;
+import com.tideharbor.fishing.pk.PkService;
 import com.tideharbor.fishing.repo.GameRepository;
 import com.tideharbor.fishing.repo.PlayerProfile;
 import jakarta.annotation.PreDestroy;
+import org.springframework.beans.factory.ObjectProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -38,9 +43,10 @@ import org.springframework.web.socket.WebSocketSession;
 /**
  * V0.2 single-player, server-authoritative first-person fishing world.
  *
- * <p>There are no rooms, presence, chat or shared tides. A WebSocket session carries
- * only one angler's own cast/bite/fight flow; other anglers are read asynchronously
- * through {@code GET /api/anglers}. The browser measures the swing gesture and sends
+ * <p>A WebSocket session carries one angler's own cast/bite/fight flow; other anglers
+ * are read asynchronously through {@code GET /api/anglers}. V0.4 adds PK rooms on top:
+ * {@link PkService} owns the room and match state, this class only routes frames and
+ * feeds landed fish into the running match. The browser measures the swing gesture and sends
  * its amplitude as per-mille with CAST; the server validates that value and uses it
  * to increase the rare-fish weighting (and to report the landing distance).</p>
  *
@@ -49,7 +55,7 @@ import org.springframework.web.socket.WebSocketSession;
  * local for the single-instance target.</p>
  */
 @Service
-public class GameService {
+public class GameService implements PkOutbound {
 
     private static final Logger log = LoggerFactory.getLogger(GameService.class);
     private static final int MAX_INCOMING_CHARS = 4096;
@@ -59,23 +65,39 @@ public class GameService {
     private final FishingProperties properties;
     private final ObjectMapper mapper;
     private final Clock clock;
+    private final ObjectProvider<PkService> pkServiceProvider;
     private final FishGenerator fishGenerator = new FishGenerator();
     private final SecureRandom random = new SecureRandom();
 
     private final Map<String, LiveConnection> connections = new LinkedHashMap<>();
     private final Map<Long, PlayerRuntime> onlineByUser = new HashMap<>();
+    /** Lock-free view used by PK broadcasts; never touched while holding the monitor. */
+    private final Map<Long, ClientConnection> onlineClients = new ConcurrentHashMap<>();
 
     private long lastPlaytimeSweepAtMs;
     private volatile boolean shuttingDown = false;
 
     public GameService(GameRepository repository, AuthService authService, FishingProperties properties,
-                       ObjectMapper mapper, Clock clock) {
+                       ObjectMapper mapper, Clock clock, ObjectProvider<PkService> pkServiceProvider) {
         this.repository = repository;
         this.authService = authService;
         this.properties = properties;
         this.mapper = mapper;
         this.clock = clock;
+        this.pkServiceProvider = pkServiceProvider;
         this.lastPlaytimeSweepAtMs = clock.millis();
+    }
+
+    private PkService pk() {
+        return pkServiceProvider.getObject();
+    }
+
+    @Override
+    public void sendToPlayer(long playerId, Map<String, Object> payload) {
+        ClientConnection client = onlineClients.get(playerId);
+        if (client != null) {
+            client.send(payload);
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -106,6 +128,8 @@ public class GameService {
         }
         PlayerRuntime runtime = live.runtime;
         onlineByUser.remove(runtime.userId, runtime);
+        onlineClients.remove(runtime.userId, runtime.client);
+        pk().playerOffline(runtime.userId);
         runtime.phase = Phase.IDLE;
         clearFishingFields(runtime);
         finalizePlaytime(runtime, clock.millis());
@@ -148,7 +172,15 @@ public class GameService {
                 case "REEL_STOP" -> handleReel(live.runtime, false);
                 case "BUY" -> handleBuy(live.runtime, root);
                 case "EQUIP" -> handleEquip(live.runtime, root);
-                default -> sendError(live.client, "UNKNOWN_MESSAGE", "无法识别这个操作。本游戏没有房间或聊天指令。");
+                case "PK_ROOM_CREATE" -> handlePkCreate(live.runtime, root);
+                case "PK_ROOM_JOIN" -> handlePkJoin(live.runtime, root);
+                case "PK_ROOM_LEAVE" -> {
+                    pk().leaveRoom(live.runtime.userId);
+                    live.client.send(pkClosed("已离开 PK 房间。"));
+                }
+                case "PK_ROOM_START" -> handlePkStart(live.runtime);
+                case "PK_ROOM_STATE" -> pk().roomState(live.runtime.userId).ifPresent(live.client::send);
+                default -> sendError(live.client, "UNKNOWN_MESSAGE", "无法识别这个操作。");
             }
         } catch (GameRuleException exception) {
             sendError(live.client, exception.code(), exception.getMessage());
@@ -181,6 +213,7 @@ public class GameService {
             connections.remove(previous.client.id());
             previous.client.close(new CloseStatus(4001, "DUPLICATE_LOGIN"));
             onlineByUser.remove(previous.userId, previous);
+            onlineClients.remove(previous.userId, previous.client);
             previous.phase = Phase.IDLE;
             clearFishingFields(previous);
             finalizePlaytime(previous, now);
@@ -199,7 +232,9 @@ public class GameService {
 
         live.runtime = runtime;
         onlineByUser.put(userId, runtime);
+        onlineClients.put(userId, live.client);
         live.client.send(authOk(runtime));
+        pk().playerOnline(userId);
     }
 
     // ---------------------------------------------------------------------
@@ -247,8 +282,12 @@ public class GameService {
         }
 
         LoadoutStats loadout = Catalog.loadout(runtime.profile.rodId(), runtime.profile.lineId(), runtime.profile.baitId());
-        long low = Math.min(properties.getBiteMinMs(), properties.getBiteMaxMs());
-        long high = Math.max(properties.getBiteMinMs(), properties.getBiteMaxMs());
+        // A running PK match shortens the wait so a 30 second window still produces fish.
+        boolean pkMatch = pk().inRunningMatch(runtime.userId);
+        long biteMin = pkMatch ? properties.getPkBiteMinMs() : properties.getBiteMinMs();
+        long biteMax = pkMatch ? properties.getPkBiteMaxMs() : properties.getBiteMaxMs();
+        long low = Math.min(biteMin, biteMax);
+        long high = Math.max(biteMin, biteMax);
         long baseWait = low + random.nextLong(Math.max(1L, high - low + 1L));
         long waitMs = Math.max(1L, Math.round(baseWait / Math.max(0.5, loadout.biteSpeed())));
 
@@ -345,6 +384,40 @@ public class GameService {
         update.put("player", updated);
         update.put("notice", "已装备「" + item.name() + "」。");
         runtime.client.send(update);
+    }
+
+    // ---------------------------------------------------------------------
+    // PK rooms (1v1 / 2v2, 30 second scored window)
+    // ---------------------------------------------------------------------
+
+    private void handlePkCreate(PlayerRuntime runtime, JsonNode root) {
+        PkMode mode;
+        try {
+            mode = PkMode.parse(root.path("mode").asText(""));
+        } catch (IllegalArgumentException exception) {
+            sendError(runtime.client, "PK_MODE_INVALID", "请选择 1v1 或 2v2。");
+            return;
+        }
+        Map<String, Object> state = pk().createRoom(runtime.userId, runtime.username, mode);
+        runtime.client.send(state);
+    }
+
+    private void handlePkJoin(PlayerRuntime runtime, JsonNode root) {
+        Map<String, Object> state = pk().joinRoom(runtime.userId, runtime.username,
+                root.path("code").asText(""));
+        runtime.client.send(state);
+    }
+
+    private void handlePkStart(PlayerRuntime runtime) {
+        Map<String, Object> state = pk().startRoom(runtime.userId);
+        runtime.client.send(state);
+    }
+
+    private static Map<String, Object> pkClosed(String message) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("type", "PK_ROOM_CLOSED");
+        payload.put("message", message);
+        return payload;
     }
 
     // ---------------------------------------------------------------------
@@ -453,6 +526,8 @@ public class GameService {
         String spotId = runtime.activeSpotId == null ? "dawn_pier" : runtime.activeSpotId;
         int powerPermille = runtime.castPowerPermille;
         CatchSettlement settlement = repository.recordCatch(runtime.userId, spotId, fish, now);
+        // Only a running PK match is affected; outside PK this is a no-op.
+        pk().recordCatch(runtime.userId, fish.fishId(), fish.valueCoins());
         runtime.profile = repository.loadProfile(runtime.userId);
         resetFishing(runtime, now);
 

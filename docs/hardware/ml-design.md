@@ -94,3 +94,55 @@ controller/pc-receiver-demo/ml/
 1. **训练窗口改为尾随窗口**（窗口以打点时刻为结尾向前取 90 样本），与在线推理的环形缓冲同构；若按设计稿用"以打点为中心"的窗口，在线要晚 ~0.75 s 才会匹配训练分布。
 2. `ml/fast_rf.py`：本机 sklearn 1.10 的 `predict_proba(单样本)` 走 joblib 逐树调度实测 60–300 ms/次；改为 numpy 层序遍历树数组后 0.6 ms/次，结果与 sklearn 逐位一致。
 3. 合成数据里动作间隔按录制指南取 2.5–4 s（避开冷却期）。
+
+### 2026-12-24 管线修复（Review 后）
+
+1. **打点时序偏差 + 对齐脚本**（`ml/align_labels.py`）：实测老录制（2026-12-22_10-15-58）的人工作答
+   比真实动作晚 **中位 1.0–1.2 s**（cast −997 ms、lift −1178 ms）——训练用的尾随窗口整体错位，
+   在线事件也晚 ~1.2 s。新增 `align_labels`：对 `cast` / `lift`，在标签前 2 s 内找「离标签最近的一段
+   显著 |rot| 能量段」的峰值时刻作为新标签（`reel_start`/`reel_stop` 区间标记不动），写
+   `labels.aligned.csv`；训练/评估加 `--labels-file labels.aligned.csv` 读取。
+   `docs/hardware/录制指南.md` 同步改为「**动作触发瞬间按打点按钮**」。
+2. **数据卫生**（`ml/data.py`）：`build_dataset` 跳过所在目录没有任何有效打点的 session
+   （试录/联调录制不再被整段当成 idle 负样本）；同一目录内有打点数据的负向 session 仍照常作为 idle。
+3. **CNN 训练口径修正**（`ml/train.py`）：
+   - 原「字典序最后一个 session 当验证集」改为与 RF 同口径的**按 session GroupKFold**；
+     每折只用训练折数据算标准化 mean/std（消除全量统计量泄漏）；验证折 macro-F1 早停并回滚最佳权重；
+     汇总 OOF 预测给 `window_level_cv`；CV 不可用（类别只出现在单个 session）时明确跳过并提示；
+   - 训练期数据增强（仅训练折；`--no-augment` 可关）：时间平移 ±12 样本（±200 ms，零填充）、
+     陀螺仪三通道幅度缩放 U(1±0.15)、高斯噪声 σ=0.03（标准化空间）；
+   - 最终模型用全量数据 + 全量 mean/std，epoch 数 = 各折最佳 epoch 均值；`meta.json` 增记 `augment`。
+4. `ml/fast_rf.py`：层序遍历次数改为 实际树深 + 1（原写死 64）；`predict_proba` 增加单样本 1D 断言。
+5. 标签对齐的正则化实验：把 `SHIFT_AUG` 从 `(0,6,12,18)` 扩到 `(-6..30)` 会让 RF 在旧数据上连续回放
+   召回下降（cast 10→8/14、lift 14→8/17）→ 保持原值，不在 14 个旧样本上过拟合调参。
+   对齐标签后旧数据 RF 连续回放为 cast 10/14、lift 14/17（旧标签下是 13/14、17/17——旧标签模型实际
+   在动作后 1.2 s 才触发，靠的是动作后的"尾巴"），说明还需要**用 App 重新录制足够量的混合 session 数据**。
+6. **事件检测语义修正 —— idle 只看窗口尾部**（`ml/data.py`）：原 idle 负样本排除「窗口任何位置与动作重叠」，
+   导致相邻动作间隔（1.5–2.5 s）< 窗口长（1.5 s）时概率一直 ≈1.0，迟滞 `p_release=0.5` 永远不释放
+   （CNN 旧语义连续回放 lift 只触发 1/17）。改为：窗口尾部 `IDLE_TAIL_SAMPLES=27`（0.45 s）不含动作即算 idle
+   （窗口前半段含刚做完的动作也算 idle，教模型「动作过后要回落」）；动作点前 0.1 s（6 样本）不取 idle。
+7. **CNN 位置感知**（`ml/model_cnn.py`）：全局 max∥avg 池化是平移不变的，分不清「动作刚发生」与「动作 1 s 前发生过」。
+   结构改为：全局池化（128）∥ 最后 4 个时间步特征展平（256）→ 384 → MLP(→64→4)（约 70k 参数）。
+8. **2026-12-24 Android App 新数据集**：3 段混合 session（各 ~3–3.4 分钟，KB2000，每段都含
+   cast 12–13 / lift 12 / reel_start·stop 5–6 组 / 负向），打点同样晚 ~1.0–1.15 s → 对齐后使用。
+   每段都含全部 4 类 → **GroupKFold（3 折，按 session）首次可用**，得到诚实的跨 session 指标。
+9. **RF vs 1D-CNN 对比**（App 数据 + 对齐标签）：
+
+   | 模型 | CV 窗口级 F1（idle/cast/lift/reel） | 连续回放事件级（3 段，共 107 个打点） |
+   | :--- | :--- | :--- |
+   | RF（20 维特征） | 0.93 / 0.67 / 0.68 / 0.93 | TP 27/35、28/36、32/36；FP 1/8/0；中位延迟 ~213–248 ms |
+   | **1D-CNN** | **0.94 / 0.78 / 0.75 / 0.96** | **TP 35/35、36/36、36/36**；FP 1/11/0；中位延迟 48/68/95 ms |
+
+   - 标签对齐的效果（RF，同数据）：cast 的 CV F1 **0.48 → 0.67**；未对齐标签下事件要晚 ~1.1 s 才触发。
+   - 连续回放用的是「全量数据训练的最终模型」，属于样本内事件级表现；**诚实指标是 GroupKFold 的 OOF F1**，
+     CNN 在 cast/lift 上领先 RF 0.07–0.11。
+   - session-2 后段 11 个 FP 是未打点的动作/抖动（时间集中在录制末尾 170–201 s，不属于 36 个打点），待回看。
+10. **ML 事件补齐游戏字段**（`ml/recognize.py`）：
+    - `cast.detail.power_permille`：近 0.75 s 的 `|rot_beta|` 原始峰值 → 120..1000
+      （`ML_POWER_SPEED_LO=400 / HI=780`，按 App 真机数据 511–808 °/s 标定）；
+    - `reel` 概率回落到 `p_release` 以下时发 `phase:"stop"`（与规则检测器的 start/stop 对齐，游戏可做 REEL_START/STOP）；
+    - 规则 cast 力度阈值同步改 `cast_power_speed_lo=150 / hi=600`（规则 peak_back_dps：中位 360，p75 491，max 686）。
+    - `ml/evaluate.py` 事件匹配支持 `reel_stop` 并忽略 tick。
+11. **结论**：App 数据 + 对齐标签下，1D-CNN 在诚实 GroupKFold CV 和连续回放均优于 RF →
+    **主检测器切 CNN**（`python server.py --ml-model ml/models_app_cnn`），RF 保留为对照/兜底
+    （`ml/models_app_rf`）。训练产物（`ml/models_app_cnn/`、`ml/models_app_rf/`）不入库，本地训练生成。

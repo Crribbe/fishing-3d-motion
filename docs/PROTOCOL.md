@@ -1,7 +1,8 @@
-# 潮汐渔港 V0.2 · HTTP / WebSocket 协议
+# 潮汐渔港 V0.4 · HTTP / WebSocket 协议
 
 > 权威实现：`src/main/java/com/tideharbor/fishing/web/*`、`service/GameService.java`、`repo/GameRepository.java`。默认地址 `http://localhost:8080`，WebSocket `ws://localhost:8080/ws`；HTTPS 部署对应 `wss://`。
-> **V0.2 是单人游戏。** WebSocket 只是当前登录账号自己的实时钓鱼通道，不做房间、在线人数、聊天、直播动态、共享鱼潮或多人广播。其他渔夫的资料通过异步 REST 名录获取。
+> **垂钓本身仍是单人的**：WebSocket 只承载当前账号的一竿流程。V0.4 在此之上增加了 **PK 房间**：房间用 6 位房间码共享，1v1（2 人）或 2v2（4 人，空位可由机器人补齐），30 秒内比较两队钓获总价值，结果写入数据库。其他渔夫的资料仍通过异步 REST 名录获取。
+> **岸上移动完全在浏览器端**：`CAST` 仍然只发 `powerPermille`，落点由浏览器按当前相机位置/朝向计算；服务端不保存玩家坐标。
 
 ---
 
@@ -108,6 +109,34 @@
 - **不返回** 密码哈希、令牌、金币、单条渔获流水；也不暴露在线状态。
 - 客户端刷新时机：认证完成、进入钓点、渔获结算、购买/装备成功、打开「渔夫名录」；没有轮询/推送。大厅只预览除自己外前 3 位，完整弹窗显示当前 `limit` 范围内全部（含自己，标记「你」）。
 
+### 2.6 `GET /api/pk/history?limit=10` — PK 战绩（需要登录）
+
+返回最近 `limit`（1…50）场已结束的比赛与该账号的汇总：
+
+```json
+{
+  "matches": [
+    {
+      "matchId": 12, "code": "V3JF8D", "mode": "DUO_2V2",
+      "startedAtMs": 1766612345678, "endedAtMs": 1766612375678, "durationMs": 30000,
+      "scoreA": 210, "scoreB": 175, "winner": "A",
+      "players": [
+        { "name": "海风_42", "playerId": 1, "team": "A", "bot": false, "catches": 3, "value": 210, "bestValue": 96 },
+        { "name": "机器人·阿海", "playerId": null, "team": "B", "bot": true, "catches": 2, "value": 175, "bestValue": 88 }
+      ]
+    }
+  ],
+  "stats": { "matches": 7, "wins": 4, "losses": 2, "draws": 1, "totalValue": 1480, "bestValue": 260 }
+}
+```
+
+- `winner` 为 `"A"` / `"B"` / `null`（平局：总分相同且最大单条也相同）。
+- 未登录/令牌失效 → `401 AUTH_REQUIRED`。
+
+### 2.7 `GET /api/pk/stats` — 个人 PK 战绩（需要登录）
+
+返回上面 `stats` 对象：`matches`、`wins`、`losses`、`draws`、`totalValue`（累计计入 PK 的金币）、`bestValue`（单场最高）。
+
 ---
 
 ## 3. WebSocket `/ws` — 单人实时垂钓状态
@@ -138,6 +167,11 @@
 | `REEL_STOP` | — | `FIGHTING` | 松开左键泄力（`reeling=false`）；非 FIGHTING 状态静默忽略 |
 | `BUY` | `itemId: string` | `IDLE` | 用金币购买目录装备，永久加入背包；不自动装备。非空闲 → `ERROR BUSY`；已拥有 → `ALREADY_OWNED`；金币不足 → `NOT_ENOUGH_COINS`；未知物品 → `ITEM_NOT_FOUND` |
 | `EQUIP` | `itemId: string` | `IDLE` | 将背包中某件装备设为对应槽位当前装备；未拥有 → `ITEM_NOT_OWNED`；未知 → `ITEM_NOT_FOUND`；非空闲 → `BUSY` |
+| `PK_ROOM_CREATE` | `mode: "SOLO_1V1" \| "DUO_2V2"` | 任意（会自动退出旧房间） | 创建 PK 房间并返回 `PK_ROOM_STATE`；模式非法 → `PK_MODE_INVALID` |
+| `PK_ROOM_JOIN` | `code: string`（6 位，大小写不敏感） | 任意 | 按房间码加入；不存在 → `PK_ROOM_NOT_FOUND`；已开局 → `PK_ROOM_STARTED`；满员 → `PK_ROOM_FULL` |
+| `PK_ROOM_LEAVE` | — | 任意 | 离开房间；房主离开会解散房间（`PK_ROOM_CLOSED`） |
+| `PK_ROOM_START` | — | 任意 | 仅房主可用，空位由机器人补齐；返回 `PK_ROOM_STATE`，随后进入 3 秒倒计时 |
+| `PK_ROOM_STATE` | — | 任意 | 主动拉取当前房间状态（重连后同步用） |
 
 **已删除（V0.2 不再接受，发送会得到 `ERROR UNKNOWN_MESSAGE`）：** `JOIN_ROOM`、`LEAVE_ROOM`、`CHAT`、快捷短语，以及任何旧版房间/潮汐/直播指令。`AUTH_OK` 不再包含 `rooms`、`onlineCount`、`leaderboard`。
 
@@ -381,15 +415,42 @@ rareBonusForDraw   = spot.rareBonus + castRarityBonus
 | `ALREADY_OWNED` | BUY 已经拥有的装备 |
 | `NOT_ENOUGH_COINS` | BUY 时金币不足 |
 | `ITEM_NOT_OWNED` | EQUIP 尚未购买的装备 |
+| `PK_MODE_INVALID` | `PK_ROOM_CREATE.mode` 不是 `SOLO_1V1` / `DUO_2V2` |
+| `PK_CODE_REQUIRED` | `PK_ROOM_JOIN` 缺少房间码 |
+| `PK_ROOM_NOT_FOUND` | 房间码不存在或已结束 |
+| `PK_ROOM_FULL` | 房间已满（1v1 两人、2v2 四人） |
+| `PK_ROOM_STARTED` | 房间已开局，不能再加入 |
+| `PK_NOT_IN_ROOM` | 不在任何房间里却发送 `PK_ROOM_START` |
+| `PK_NOT_HOST` | 非房主发送 `PK_ROOM_START` |
+| `PK_ALREADY_STARTED` | 房间已开局后再次开始 |
+| `PK_STORE_FAILED` | 开局写库失败（房间回到等待状态，可重试） |
 | `INTERNAL_ERROR` | 未预期异常；不泄漏堆栈，客户端可重试/重连 |
 
 > 行为提示：在 REEL_START / REEL_STOP 不是 FIGHTING 时服务器**静默忽略**（不返回错误），这样“松手/断线/刚结算”的竞态不会把正常流程变成噪声；真正的非法 CAST / BUY / EQUIP 才返回 ERROR。
+
+### 3.6 PK 帧（服务端 → 客户端）
+
+房间与比赛由服务端权威驱动；客户端只做展示，倒计时用 `serverTimeMs` 换算。
+
+| `type` | 字段 | 时机 |
+| --- | --- | --- |
+| `PK_ROOM_STATE` | `code, mode, players, phase, hostName, members[{name,team,bot,host,connected}], canStart` | 创建/加入/离开房间、有人进出、房主开局 |
+| `PK_ROOM_CLOSED` | `code?, message` | 房主离开导致解散，或自己离开房间 |
+| `PK_MATCH_START` | `matchId, code, mode, phase, startsAtMs, endsAtMs, myTeam, rows[{name,team,bot,me}]` | 开局（倒计时）与正式开赛各广播一次；重连时补发 |
+| `PK_TICK` | `matchId, remainingMs, scoreA, scoreB, rows[{name,team,bot,catches,value}]` | 比赛进行中每秒一次 |
+| `PK_RESULT` | `matchId, mode, code, winner, scoreA, scoreB, durationMs, rows[{name,team,bot,catches,value,bestValue,connected}]` | 30 秒窗口结束、结算写库之后 |
+
+- 计分口径：**只有比赛进行中（`RUNNING`）由 `CAUGHT` 结算的鱼**按 `valueCoins` 计入个人与队伍总分；开赛前/结束后的渔获不计。
+- PK 期间咬钩更快（`fishing.pk-bite-min-ms` / `pk-bite-max-ms`，默认 450/1100 ms），普通垂钓不受影响。
+- 机器人按 6–11 秒一条的节奏自行“钓到”鱼并计分；2v2 单人可以开局，空位自动补齐机器人。
+- 比赛中断线：该成员标记 `disconnected` 并停止计分，比赛照常结算；重连后会收到 `PK_MATCH_START` 继续同步。
 
 ---
 
 ## 4. 持久化与用时
 
 - MySQL 8 表由 Flyway 迁移创建；重要字段：`users.coins/total_catches/biggest_weight_g/play_time_seconds`、`play_sessions.duration_seconds/ended_at_ms`、`catches.fish_id/rarity/weight_g/value_coins`、`user_items`、`user_equipment`、`auth_sessions.token_hash/expires_at_ms`。
+- PK 记录：`pk_match(room_code, mode, status, started_at, ended_at, duration_ms, score_a, score_b, winner)` 与 `pk_participant(match_id, slot, player_id, display_name, team, is_bot, catches, total_value, best_value, disconnected)`。开局时写入 `RUNNING` 行，结算时更新为 `FINISHED`；服务中途崩溃会留下 `RUNNING` 行，不会被战绩接口返回。
 - 用时只在实际 WebSocket 连接期间累计，不是“账号注册时长”，也不是“离线挂机时长”；HTTP 查询名录不会增加用时。
 - 渔获结算、购买、装备在服务端事务中执行；购买/结算会锁用户行，防止并发扣款或重复发奖。
 - 进程重启：进行中的钓鱼阶段、冷却、内存连接全部丢失；账号、金币、装备、统计、用时、渔获记录持久化不丢。

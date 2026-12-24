@@ -50,9 +50,9 @@ Write-Host 'Building Windows app-image (bundled Java 21 runtime, windowed launch
 $jpackageArgs = @(
     '--type', 'app-image',
     '--name', 'TideHarbor',
-    '--app-version', '0.3.0',
+    '--app-version', '0.4.1',
     '--vendor', 'Tide Harbor',
-    '--description', 'Tide Harbor V0.3 - first-person single-player fishing',
+    '--description', 'Tide Harbor V0.4 - first-person shore walking and PK arena',
     '--input', $inputDir,
     '--main-jar', 'tide-harbor-0.1.0.jar',
     '--main-class', 'org.springframework.boot.loader.launch.JarLauncher',
@@ -80,7 +80,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README-Windows.txt') -Destinati
 $commit = ''
 try { $commit = (& git -C $root rev-parse --short HEAD 2>$null | Select-Object -First 1) } catch { }
 $versionText = @(
-    'Tide Harbor V0.3 - Windows app-image',
+    'Tide Harbor V0.4 - Windows app-image',
     "Built: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
     "Source commit: $commit",
     'Bundled runtime: Java 21 (jpackage)',

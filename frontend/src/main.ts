@@ -119,6 +119,59 @@ interface AppState {
   compatMode: boolean;
   spotEngaged: boolean;
   cinematic: boolean;
+  pk: PkClientState;
+}
+
+interface PkMemberRow {
+  name: string;
+  team: 'A' | 'B';
+  bot: boolean;
+  host?: boolean;
+  connected?: boolean;
+  catches?: number;
+  value?: number;
+}
+
+interface PkRoomStateMessage {
+  code: string;
+  mode: string;
+  players: number;
+  phase: string;
+  hostName: string | null;
+  members: PkMemberRow[];
+  canStart: boolean;
+}
+
+interface PkMatchMessage {
+  matchId: number;
+  code: string;
+  mode: string;
+  phase: string;
+  startsAtMs: number;
+  endsAtMs: number;
+  myTeam: 'A' | 'B';
+  rows: PkMemberRow[];
+}
+
+interface PkResultMessage {
+  matchId: number;
+  mode: string;
+  code: string;
+  winner: 'A' | 'B' | null;
+  scoreA: number;
+  scoreB: number;
+  durationMs: number;
+  rows: Array<PkMemberRow & { catches: number; value: number; connected?: boolean }>;
+}
+
+interface PkClientState {
+  mode: 'SOLO_1V1' | 'DUO_2V2';
+  room: PkRoomStateMessage | null;
+  match: PkMatchMessage | null;
+  scores: { a: number; b: number };
+  result: PkResultMessage | null;
+  pendingResult: boolean;
+  history: Array<Record<string, unknown>>;
 }
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -266,6 +319,15 @@ const state: AppState = {
   compatMode: false,
   spotEngaged: false,
   cinematic: false,
+  pk: {
+    mode: 'SOLO_1V1',
+    room: null,
+    match: null,
+    scores: { a: 0, b: 0 },
+    result: null,
+    pendingResult: false,
+    history: [],
+  },
 };
 
 let socket!: GameSocket;
@@ -1031,6 +1093,7 @@ function updatePlayer(player: Player): void {
 }
 
 function showLobbyView(): void {
+  resetMovement();
   scene.exitPointerLock();
   state.spotId = null;
   resetFishingLocal();
@@ -1048,6 +1111,8 @@ function showLobbyView(): void {
   renderHeader();
   renderLobby(true);
   updatePointerOverlay();
+  renderPkArena();
+  void refreshPkHistory();
 }
 
 function enterSpot(spotId: string): void {
@@ -1061,6 +1126,7 @@ function enterSpot(spotId: string): void {
     return;
   }
   scene.exitPointerLock();
+  resetMovement();
   state.spotId = spotId;
   state.modal.kind = null;
   state.catchResult = null;
@@ -1100,8 +1166,8 @@ function updatePointerOverlay(): void {
   const engaged = state.spotEngaged;
   let title = engaged ? '鼠标已释放，点击画面继续垂钓' : '点击画面，进入第一视角';
   let desc = engaged
-    ? '点击画面重新锁定鼠标；移动鼠标环顾四周，按住左键挥竿。'
-    : '移动鼠标环顾四周；按住左键挥动鼠标甩竿；松开左键完成抛投。';
+    ? '点击画面重新锁定鼠标；WASD 沿栈桥/沙滩走动选点，移动鼠标环顾，按住左键挥竿。'
+    : 'WASD 走到你想下竿的位置；移动鼠标环顾四周；按住左键挥动鼠标甩竿，松开左键完成抛投。';
   if (engaged && state.phase !== 'IDLE') {
     title = '鼠标已释放，这一竿还在继续';
     desc = '点击画面重新锁定鼠标，别让到手的鱼跑了。';
@@ -1128,6 +1194,24 @@ async function requestLookLock(): Promise<void> {
 }
 
 /**
+ * Called right after a catch summary closes: the player is still standing in the spot,
+ * so slip straight back into the locked first-person view instead of showing the
+ * "click to resume" overlay for every single fish. A rejected request (for example
+ * right after the player pressed Esc) simply leaves the overlay as the manual fallback.
+ */
+async function resumeLookAfterCatch(): Promise<void> {
+  if (!state.spotId || state.pointerLocked || state.compatMode
+    || state.modal.kind !== null || state.cinematic) {
+    return;
+  }
+  try {
+    await scene.requestPointerLock();
+  } catch {
+    // The overlay stays visible; the player can click it when they are ready.
+  }
+}
+
+/**
  * Compatibility mode keeps the game fully playable when Pointer Lock is denied
  * (for example inside an iframe/webview). The cursor stays visible: move the mouse
  * over the water to look around, and hold the left button while dragging to swing.
@@ -1139,6 +1223,7 @@ function enableCompatMode(): void {
   state.pointerLocked = false;
   state.compatMode = true;
   state.spotEngaged = true;
+  resetMovement();
   stopSwingFrame();
   state.gesture = null;
   state.holding = false;
@@ -1162,6 +1247,7 @@ function handlePointerLockChange(): void {
   }
   state.pointerLocked = false;
   // Releasing the cursor must never leave a hidden swing or reel input active.
+  resetMovement();
   stopSwingFrame();
   state.gesture = null;
   scene.cancelCharge();
@@ -1360,8 +1446,8 @@ function updateLiveHints(now: number): void {
         setText(hint, '挥动手机甩竿 · 甩得越猛落点越远');
       } else {
         setText(hint, state.compatMode
-          ? '兼容模式：按住左键拖动甩出，到顶回收后在绿区松手'
-          : '按住左键甩出 · 到最远点回摆时在绿色窗口松手');
+          ? '兼容模式：WASD 走动 · 按住左键拖动甩出，到顶回收后在绿区松手'
+          : 'WASD 走动选点（Shift 跑）· 按住左键甩出，回摆时在绿色窗口松手');
       }
     }
   } else if (state.phase === 'CASTING') {
@@ -1461,7 +1547,7 @@ function finishSwingGesture(): void {
 // Modals: catch, tackle workshop, angler directory
 // ---------------------------------------------------------------------------
 
-function openModal(kind: 'shop' | 'anglers'): void {
+function openModal(kind: 'shop' | 'anglers' | 'pk'): void {
   if (!state.player) {
     return;
   }
@@ -1473,6 +1559,7 @@ function openModal(kind: 'shop' | 'anglers'): void {
     showToast('请先完成这一竿，再打开面板。', 'warn');
     return;
   }
+  resetMovement();
   scene.exitPointerLock();
   state.modal.kind = kind;
   renderModal();
@@ -1486,6 +1573,7 @@ function closeModal(): void {
     return;
   }
   const wasCatch = state.modal.kind === 'catch';
+  const wasPk = state.modal.kind === 'pk';
   state.modal.kind = null;
   state.catchResult = null;
   renderModal();
@@ -1495,7 +1583,15 @@ function closeModal(): void {
     state.lastGesturePower = 0;
     scene.setFishingPhase('idle');
     updateGestureHud();
+    void resumeLookAfterCatch();
   }
+  if (wasPk) {
+    state.pk.result = null;
+    showLobbyView();
+    void refreshPkHistory();
+  }
+  applyMoveInput();
+  maybeShowPkResult();
 }
 
 function renderModal(): void {
@@ -1508,6 +1604,8 @@ function renderModal(): void {
     html = shopModalHtml();
   } else if (kind === 'anglers') {
     html = buildAnglersModalHtml();
+  } else if (kind === 'pk') {
+    html = pkResultModalHtml();
   }
   root.innerHTML = html;
   updatePointerOverlay();
@@ -1837,6 +1935,7 @@ function handleCaught(message: Incoming): void {
   scene.setReeling(false);
   scene.beginCatchShow(result.fish);
   scene.exitPointerLock();
+  resetMovement();
   state.cinematic = true;
   state.modal.kind = null;
   renderHeader();
@@ -1973,9 +2072,25 @@ function handleServerMessage(message: Incoming): void {
     case 'KICKED':
       handleKicked(message.message);
       break;
+    case 'PK_ROOM_STATE':
+      handlePkRoomState(message);
+      break;
+    case 'PK_ROOM_CLOSED':
+      handlePkRoomClosed(message);
+      break;
+    case 'PK_MATCH_START':
+      handlePkMatchStart(message);
+      break;
+    case 'PK_TICK':
+      handlePkTick(message);
+      break;
+    case 'PK_RESULT':
+      handlePkResult(message);
+      break;
     default:
       break;
   }
+  maybeShowPkResult();
 }
 
 // ---------------------------------------------------------------------------
@@ -2295,6 +2410,26 @@ function handleDocumentClick(event: MouseEvent): void {
     return;
   }
   switch (action) {
+    case 'pk-mode': {
+      const mode = element.dataset.mode === 'DUO_2V2' ? 'DUO_2V2' : 'SOLO_1V1';
+      state.pk.mode = mode;
+      renderPkArena();
+      break;
+    }
+    case 'pk-create': {
+      sendPk('PK_ROOM_CREATE', { mode: state.pk.mode });
+      break;
+    }
+    case 'pk-start': {
+      sendPk('PK_ROOM_START');
+      break;
+    }
+    case 'pk-leave': {
+      sendPk('PK_ROOM_LEAVE');
+      state.pk.room = null;
+      renderPkArena();
+      break;
+    }
     case 'enter-spot': {
       const spotId = element.dataset.spotId ?? '';
       enterSpot(spotId);
@@ -2374,6 +2509,49 @@ function trapModalFocus(event: KeyboardEvent): boolean {
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// V0.4: walking along the shore (WASD / arrows, Shift to run)
+// ---------------------------------------------------------------------------
+
+const MOVE_KEYS = new Set([
+  'KeyW', 'KeyA', 'KeyS', 'KeyD',
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'ShiftLeft', 'ShiftRight',
+]);
+const heldKeys = new Set<string>();
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName.toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+}
+
+function movementEnabled(): boolean {
+  return Boolean(state.spotId)
+    && state.modal.kind === null
+    && !state.cinematic
+    && (state.pointerLocked || state.compatMode);
+}
+
+function applyMoveInput(): void {
+  if (!movementEnabled()) {
+    scene.setMoveInput(0, 0, false);
+    return;
+  }
+  const held = (...codes: string[]): boolean => codes.some((code) => heldKeys.has(code));
+  const forward = (held('KeyW', 'ArrowUp') ? 1 : 0) - (held('KeyS', 'ArrowDown') ? 1 : 0);
+  const strafe = (held('KeyD', 'ArrowRight') ? 1 : 0) - (held('KeyA', 'ArrowLeft') ? 1 : 0);
+  const running = held('ShiftLeft', 'ShiftRight');
+  scene.setMoveInput(forward, strafe, running);
+}
+
+function resetMovement(): void {
+  heldKeys.clear();
+  scene.setMoveInput(0, 0, false);
+}
+
 function handleKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && state.modal.kind !== null) {
     event.preventDefault();
@@ -2384,15 +2562,42 @@ function handleKeydown(event: KeyboardEvent): void {
     trapModalFocus(event);
     return;
   }
+  if (!isTypingTarget(event.target) && MOVE_KEYS.has(event.code)) {
+    if (movementEnabled()) {
+      heldKeys.add(event.code);
+      if (event.code.startsWith('Arrow')) {
+        event.preventDefault();
+      }
+      applyMoveInput();
+    }
+    return;
+  }
   if ((event.key === 'Enter' || event.key === ' ') && event.target === byId('pointer-capture')) {
     event.preventDefault();
     void requestLookLock();
   }
 }
 
+function handleKeyup(event: KeyboardEvent): void {
+  if (!MOVE_KEYS.has(event.code)) {
+    return;
+  }
+  heldKeys.delete(event.code);
+  applyMoveInput();
+}
+
 function bindEvents(): void {
   byId<HTMLFormElement>('auth-form').addEventListener('submit', (event) => {
     void handleAuthSubmit(event);
+  });
+  byId<HTMLFormElement>('pk-join-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const code = byId<HTMLInputElement>('pk-code-input').value.trim().toUpperCase();
+    if (!code) {
+      showToast('先输入房间码。', 'warn');
+      return;
+    }
+    sendPk('PK_ROOM_JOIN', { code });
   });
   byId('btn-logout').addEventListener('click', () => {
     void handleLogout();
@@ -2416,17 +2621,20 @@ function bindEvents(): void {
     enableCompatMode();
   });
   document.addEventListener('keydown', handleKeydown);
+  document.addEventListener('keyup', handleKeyup);
   document.addEventListener('contextmenu', (event) => {
     if (state.pointerLocked) {
       event.preventDefault();
     }
   });
   window.addEventListener('blur', () => {
+    resetMovement();
     cancelGestureIfAny();
     stopHold();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      resetMovement();
       cancelGestureIfAny();
       stopHold();
     }
@@ -2438,6 +2646,258 @@ function tickUi(): void {
   if (state.spotId) {
     updateLiveHints(serverNow());
   }
+  updatePkHud();
+}
+
+// ---------------------------------------------------------------------------
+// V0.4 PK arena: rooms (code based), 30 second match, local score banner
+// ---------------------------------------------------------------------------
+
+function sendPk(type: string, payload: Record<string, unknown> = {}): void {
+  const sent = socket.send({ type, ...payload });
+  if (!sent) {
+    showToast('连接断开了，PK 操作没有发送成功。', 'warn');
+  }
+}
+
+function renderPkArena(): void {
+  const pk = state.pk;
+  const status = byId('pk-status');
+  status.classList.toggle('is-live', Boolean(pk.match));
+  if (pk.match) {
+    status.textContent = pk.match.phase === 'COUNTDOWN' ? '准备中' : '比赛中';
+  } else if (pk.room) {
+    status.textContent = '房间等待中';
+  } else {
+    status.textContent = '未开始';
+  }
+
+  const inMatch = Boolean(pk.match);
+  byId('pk-lobby-actions').classList.toggle('is-hidden', Boolean(pk.room) || inMatch);
+  byId('pk-room-panel').classList.toggle('is-hidden', !pk.room || inMatch);
+
+  document.querySelectorAll<HTMLElement>('[data-action="pk-mode"]').forEach((button) => {
+    const active = button.dataset.mode === pk.mode;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+
+  if (pk.room) {
+    byId('pk-room-code').textContent = pk.room.code;
+    byId('pk-room-mode').textContent = pk.room.mode === 'DUO_2V2' ? '2v2' : '1v1';
+    const rows = pk.room.members.map((member) => {
+      const team = member.team === 'B' ? 'B 队' : 'A 队';
+      const flags = [
+        member.host ? '房主' : '',
+        member.bot ? '机器人' : '',
+        member.connected === false ? '离线' : '',
+      ].filter(Boolean).join(' · ');
+      return `<div class="pk-member">
+        <span class="pk-member-team${member.team === 'B' ? ' is-b' : ''}">${team}</span>
+        <span>${esc(member.name)}</span>
+        <span class="pk-member-flag">${esc(flags)}</span>
+      </div>`;
+    });
+    byId('pk-room-members').innerHTML = rows.join('');
+    const isHost = state.player?.username === pk.room.hostName;
+    const startButton = document.querySelector<HTMLElement>('[data-action="pk-start"]');
+    startButton?.classList.toggle('is-hidden', !isHost);
+    byId('pk-room-hint').textContent = isHost
+      ? '把房间码发给对手；空位会用机器人补齐，准备好就点「开始比赛」。'
+      : '等房主点「开始比赛」，比赛开始后 30 秒内钓到的鱼都算分。';
+  }
+  renderPkHistory();
+}
+
+function renderPkHistory(): void {
+  const target = byId('pk-history');
+  const matches = state.pk.history;
+  if (!Array.isArray(matches) || matches.length === 0) {
+    target.innerHTML = '';
+    return;
+  }
+  const rows = matches.slice(0, 3).map((match) => {
+    const winner = match.winner as string | null;
+    const mode = match.mode === 'DUO_2V2' ? '2v2' : '1v1';
+    const label = winner === null ? '平局' : `${winner} 队胜`;
+    return `<div class="pk-history-row">
+      <span>${mode} · ${label}</span>
+      <strong>${Number(match.scoreA ?? 0)} : ${Number(match.scoreB ?? 0)}</strong>
+    </div>`;
+  });
+  target.innerHTML = `<span class="pk-history-title">最近对局</span>${rows.join('')}`;
+}
+
+async function refreshPkHistory(): Promise<void> {
+  if (!state.token) {
+    return;
+  }
+  try {
+    const response = await fetch('/api/pk/history?limit=5', {
+      headers: { Authorization: `Bearer ${state.token}` },
+    });
+    if (!response.ok) {
+      return;
+    }
+    const body = await response.json() as { matches?: Array<Record<string, unknown>> };
+    state.pk.history = Array.isArray(body.matches) ? body.matches : [];
+    renderPkHistory();
+  } catch {
+    // The board is decorative; a failed refresh must not disturb the game.
+  }
+}
+
+function handlePkRoomState(message: Incoming): void {
+  state.pk.room = {
+    code: String(message.code ?? ''),
+    mode: String(message.mode ?? 'SOLO_1V1'),
+    players: Number(message.players ?? 2),
+    phase: String(message.phase ?? 'WAITING'),
+    hostName: (message.hostName as string | null) ?? null,
+    members: Array.isArray(message.members) ? message.members as PkMemberRow[] : [],
+    canStart: Boolean(message.canStart),
+  };
+  renderPkArena();
+}
+
+function handlePkRoomClosed(message: Incoming): void {
+  state.pk.room = null;
+  state.pk.match = null;
+  state.pk.pendingResult = false;
+  renderPkArena();
+  updatePkHud();
+  const text = typeof message.message === 'string' ? message.message : '房间已关闭。';
+  showToast(text, 'warn');
+}
+
+function bestPkSpot(): string | null {
+  const catalog = state.catalog;
+  if (!catalog) {
+    return null;
+  }
+  const unlocked = catalog.spots.filter((spot) => (state.player?.totalCatches ?? 0) >= spot.minCatches);
+  const pool = unlocked.length > 0 ? unlocked : catalog.spots.slice(0, 1);
+  return [...pool].sort((a, b) => b.rareBonus - a.rareBonus)[0]?.id ?? null;
+}
+
+function handlePkMatchStart(message: Incoming): void {
+  state.pk.match = {
+    matchId: Number(message.matchId ?? 0),
+    code: String(message.code ?? ''),
+    mode: String(message.mode ?? 'SOLO_1V1'),
+    phase: String(message.phase ?? 'COUNTDOWN'),
+    startsAtMs: Number(message.startsAtMs ?? 0),
+    endsAtMs: Number(message.endsAtMs ?? 0),
+    myTeam: message.myTeam === 'B' ? 'B' : 'A',
+    rows: Array.isArray(message.rows) ? message.rows as PkMemberRow[] : [],
+  };
+  state.pk.scores = { a: 0, b: 0 };
+  state.pk.result = null;
+  renderPkArena();
+  updatePkHud();
+  if (!state.spotId) {
+    const spotId = bestPkSpot();
+    if (spotId) {
+      enterSpot(spotId);
+    }
+  }
+  showToast('PK 开赛！30 秒内钓到的鱼都计入队伍总分。', 'success');
+}
+
+function handlePkTick(message: Incoming): void {
+  state.pk.scores = {
+    a: Number(message.scoreA ?? 0),
+    b: Number(message.scoreB ?? 0),
+  };
+  updatePkHud();
+}
+
+function handlePkResult(message: Incoming): void {
+  state.pk.result = {
+    matchId: Number(message.matchId ?? 0),
+    mode: String(message.mode ?? 'SOLO_1V1'),
+    code: String(message.code ?? ''),
+    winner: message.winner === 'A' || message.winner === 'B' ? message.winner : null,
+    scoreA: Number(message.scoreA ?? 0),
+    scoreB: Number(message.scoreB ?? 0),
+    durationMs: Number(message.durationMs ?? 0),
+    rows: Array.isArray(message.rows) ? message.rows as PkResultMessage['rows'] : [],
+  };
+  state.pk.match = null;
+  state.pk.room = null;
+  state.pk.scores = { a: state.pk.result.scoreA, b: state.pk.result.scoreB };
+  renderPkArena();
+  updatePkHud();
+  void refreshPkHistory();
+  if (state.phase === 'IDLE' && state.modal.kind === null && !state.cinematic) {
+    openModal('pk');
+  } else {
+    state.pk.pendingResult = true;
+  }
+}
+
+function maybeShowPkResult(): void {
+  if (!state.pk.pendingResult || !state.pk.result) {
+    return;
+  }
+  if (state.phase !== 'IDLE' || state.modal.kind !== null || state.cinematic) {
+    return;
+  }
+  state.pk.pendingResult = false;
+  openModal('pk');
+}
+
+function updatePkHud(): void {
+  const hud = byId('pk-hud');
+  const match = state.pk.match;
+  if (!match) {
+    hud.classList.add('is-hidden');
+    return;
+  }
+  hud.classList.remove('is-hidden');
+  hud.classList.toggle('is-live', match.phase !== 'COUNTDOWN');
+  const now = serverNow();
+  const countdown = Math.max(0, match.startsAtMs - now);
+  const remaining = Math.max(0, match.endsAtMs - now);
+  byId('pk-hud-timer').textContent = (countdown > 0 ? countdown : remaining) / 1000 < 10
+    ? ((countdown > 0 ? countdown : remaining) / 1000).toFixed(1)
+    : String(Math.ceil((countdown > 0 ? countdown : remaining) / 1000));
+  byId('pk-hud-state').textContent = countdown > 0
+    ? '准备'
+    : match.phase === 'RUNNING' ? '剩余时间' : '结算中';
+  byId('pk-hud-score-a').textContent = String(state.pk.scores.a);
+  byId('pk-hud-score-b').textContent = String(state.pk.scores.b);
+}
+
+function pkResultModalHtml(): string {
+  const result = state.pk.result;
+  if (!result) {
+    return '';
+  }
+  const winnerText = result.winner === null
+    ? '平局'
+    : `${result.winner} 队获胜`;
+  const rows = result.rows.map((row) => {
+    const winner = result.winner !== null && row.team === result.winner;
+    return `<div class="pk-result-row${winner ? ' is-winner' : ''}">
+      <span class="pk-member-team${row.team === 'B' ? ' is-b' : ''}">${row.team} 队</span>
+      <span>${esc(row.name)}${row.bot ? '（机器人）' : ''} · ${row.catches} 条</span>
+      <span class="pk-result-score">${row.value} 金币</span>
+    </div>`;
+  });
+  return `<div class="modal-backdrop" data-action="modal-backdrop">
+    <section class="modal-panel glass-dark" role="dialog" aria-modal="true" aria-labelledby="pk-result-title">
+      <div class="modal-body">
+        <span class="mini-label">PK RESULT · ${result.mode === 'DUO_2V2' ? '2V2' : '1V1'}</span>
+        <h3 id="pk-result-title">${esc(winnerText)}</h3>
+        <p class="modal-sub">${result.scoreA} : ${result.scoreB} · 房间 ${esc(result.code)}</p>
+        <div class="pk-result-rows">${rows.join('')}</div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-primary" data-action="close-modal" data-autofocus>回到大厅</button>
+        </div>
+      </div>
+    </section>
+  </div>`;
 }
 
 function exposeTestApi(): void {
