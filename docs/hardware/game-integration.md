@@ -63,7 +63,7 @@ min = cast_power_min_permille = 120   # 与游戏 castMinPowerPermille 默认值
 ### 4.1 启动（同一台 PC）
 
 ```bat
-:: 1) 控制器接收服务（规则识别；不要加 --ml-model，见 §6）
+:: 1) 控制器接收服务（默认规则识别；也可加 --ml-model ml/models_app_cnn 用 App 数据训练的 CNN，见 §6）
 cd controller\pc-receiver-demo
 .venv\Scripts\python server.py
 
@@ -137,10 +137,11 @@ cast 模拟器 → 断言 CASTING 且 `powerPermille ≥ 120`；等 BITE 后触�
 
 ## 6. 已知限制 / 后续
 
-1. **ML 模型需重训**：现有 `ml/models` 是在 **Chrome 网页版**录的数据上训练的（Chrome Android 的 `rotationRate` 三通道是
-   Euler 角速率，能量集中在 alpha）；Android 原生 App 发的是标准机体陀螺仪（β=俯仰，γ=滚转），规则检测器按它调的且已能
-   检出（cast/lift 回放 13 个事件）。所以目前 **server.py 不要加 `--ml-model`**；等用 App 重新录一批带打点的数据后重训，
-   并给 ML 的 cast 事件也补上 `power_permille`、reel 补 stop/tick。
+1. **ML 模型（2026-12-24 更新）**：旧 `ml/models` 是在 Chrome 网页版数据上训练的（通道口径不同，App 上不可用）。
+   现已用 **Android App 录的 3 段混合 session** 重训：**1D-CNN 为主**（`ml/models_app_cnn`，3 折 GroupKFold CV
+   cast F1 0.78 / lift 0.75 > RF 0.67 / 0.68），可用 `python server.py --ml-model ml/models_app_cnn` 启动；
+   ML 事件已补齐 `cast.detail.power_permille` 与 `reel phase=stop`，游戏桥无需改动。
+   RF 保留为对照/兜底（`ml/models_app_rf`）。模型目录不入库，需本地训练生成（见 `ml/README.md`）。
 2. **reel stop 延迟**：规则检测器需 ~800ms 无半圈才判停（`reel_t_stop_ms`），手感上「停手」到游戏泄力有约 0.8s 滞后；
    真机联调时可按手感调小或改判停逻辑。
 3. **pose 未接入视觉**：`pose.rod_tilt / roll_deg` 已推送到游戏页面但暂未驱动鱼竿/线轮动画（`controllerBridge` 已提供 `onPose`）。

@@ -116,7 +116,7 @@ pnpm-debug.log*
 
 # ---------- 外设 Demo 运行时产物（xyh） ----------
 # 录制会话数据（离线调参用，量大会膨胀仓库，不入库）
-recordings/
+recordings*/
 # 阈值扫描生成的参数覆盖文件（调参结果如需固化，人工复制进 config.py）
 controller/pc-receiver-demo/gesture/config.json
 # Android 原生手柄 App：本机 SDK 路径 / Kotlin 增量缓存 / 打包产物
@@ -126,8 +126,7 @@ captures/
 *.apk
 *.aab
 # ML 训练产物与合成自测数据（可重训，不入库）
-controller/pc-receiver-demo/ml/models/
-controller/pc-receiver-demo/ml/models_cnn/
+controller/pc-receiver-demo/ml/models*/
 recordings_synth/
 
 # ---------- 说明 ----------

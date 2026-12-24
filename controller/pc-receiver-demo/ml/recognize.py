@@ -16,6 +16,10 @@ from .features import WINDOW, HOP, CLASSES, extract_features
 
 DEFAULT_MODEL_DIR = Path(__file__).resolve().parent / "models"
 
+# cast 力度映射的 ML 版阈值（原始 |rot_beta| 峰值 °/s → 120..1000 千分比）
+ML_POWER_SPEED_LO = 400.0
+ML_POWER_SPEED_HI = 780.0
+
 
 class MLRecognizer:
     """滑动窗口 ML 手势识别器。
@@ -43,6 +47,16 @@ class MLRecognizer:
         self.cooldowns = {"cast": 1500.0, "lift": 1500.0, "reel": 2500.0}
         if cooldowns:
             self.cooldowns.update(cooldowns)
+        # cast 力度：ML 版用近 0.75s 的 |rot_beta| 原始峰值（含前摆），阈值按 2026-12-24 Android App
+        # 真机录制标定（n=37：min 511 / 中位 628 / max 808 °/s）。下限与规则/游戏对齐。
+        self.power_lo = ML_POWER_SPEED_LO
+        self.power_hi = ML_POWER_SPEED_HI
+        self.power_min = 120
+        try:
+            from gesture.config import load_config
+            self.power_min = int(load_config().get("cast_power_min_permille", 120))
+        except Exception:  # noqa: BLE001 —— 单独跑 ml 包时可能没有 gesture 包
+            pass
         self._load_model()
         self._reset_state()
 
@@ -139,6 +153,12 @@ class MLRecognizer:
             if self.active.get(cls, False):
                 if p < self.p_release:
                     self.active[cls] = False
+                    if cls == "reel":
+                        # 与规则检测器的事件格式对齐：收线概率回落到 release 以下 → reel/stop
+                        # （游戏端靠 start/stop 做 REEL_START / REEL_STOP 的按住/松开）
+                        events.append({"name": "reel", "t": float(t_ms),
+                                       "confidence": round(min(1.0, 1.0 - p), 3),
+                                       "detail": {"phase": "stop", "detector": "ml"}})
                 continue
             if p >= self.p_trigger:
                 last = self.last_event.get(cls, -1e18)
@@ -147,9 +167,18 @@ class MLRecognizer:
                     self.last_event[cls] = t_ms
                     detail = {"phase": "start"} if cls == "reel" else {}
                     detail["detector"] = "ml"
+                    if cls == "cast":
+                        detail["power_permille"] = self._cast_power_permille()
                     events.append({"name": cls, "t": float(t_ms),
                                    "confidence": round(p, 3), "detail": detail})
         return events
+
+    def _cast_power_permille(self) -> int:
+        """cast 力度千分比：与规则检测器同一公式（后摆峰值速度 → 120..1000）。"""
+        peak = float(np.max(np.abs(self.buffer[-45:, 4])))   # 近 0.75s 的 |rot_beta| 峰值
+        p = (peak - self.power_lo) / max(1.0, self.power_hi - self.power_lo)
+        p = min(1.0, max(self.power_min / 1000.0, p))
+        return int(round(p * 1000))
 
 
 def run_session(recognizer: MLRecognizer, session, reset: bool = True) -> list[dict]:
