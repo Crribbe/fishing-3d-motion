@@ -115,7 +115,7 @@ cloudflared tunnel --url http://localhost:8443
 # 仅 Wi-Fi WebSocket
 python server.py
 
-# 同时开启蓝牙 BLE 接收（推荐：免配对、免 Wi-Fi / 证书，自动扫描 Android App / ESP32 手柄）
+# 同时开启蓝牙 BLE 接收（推荐：免配对、免 Wi-Fi / 证书，自动扫描 Android App 手柄）
 python server.py --ble
 
 # 可选：指定 BLE 名称前缀或精确 MAC 地址
@@ -208,7 +208,7 @@ python -m gesture.sweep recordings/<时间戳>/session-1.csv --labels recordings
 
 ```bash
 python -m gesture.test_detectors    # 15 个合成数据用例（姿态/抛竿/提竿/收线/噪声）
-python -m unittest test_ble -v      # 6 个 BLE 二进制编解码、分包重组与会话管线集成用例
+python -m unittest test_ble -v      # 7 个 BLE 二进制编解码、分包重组、扫描匹配与会话管线集成用例
 ```
 
 ### ML 手势分类器（阶段二·ML）

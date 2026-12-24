@@ -6,7 +6,7 @@
 
 ## 1. 目标与范围
 
-按 [项目目标.md](../../项目目标.md) 要求：体感外设手柄（必须项）需要支持 **手机 / ESP32 / Arduino + Wi-Fi + 蓝牙**，采集空间数据、运算后传给电脑端的 3D 钓鱼游戏。
+按 [项目目标.md](../../项目目标.md) 要求：体感外设手柄（必须项）采用 **手机 + Wi-Fi + 蓝牙** 方案（本项目聚焦手机端，**不做 ESP32 / Arduino 开发板固件**），采集空间数据、运算后传给电脑端的 3D 钓鱼游戏。
 
 本文档回答四个问题：
 
@@ -40,7 +40,7 @@
 │  阶段二（已实现）：滤波 → 互补滤波姿态解算 → 动作识别（cast / lift / reel）→ pose / event     │
 │  阶段二·ML（已实现）：1D-CNN 主检测器（20 维特征 + RF 对照），App 录制数据训练（见 ml-design）  │
 │  阶段三/四（已实现）：Android App（Wi-Fi + BLE 双模）；ws?role=game → wjj 的 3D 钓鱼客户端      │
-│  阶段五（已接入）：蓝牙 BLE（GATT 二进制帧 + NDJSON 控制通道，protocol.md §9）                 │
+│  阶段五（已实现）：蓝牙 BLE（GATT 二进制帧 + NDJSON 控制通道，protocol.md §9）                 │
 └───────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -61,11 +61,11 @@
 | 方式 | 延迟 | 浏览器可用 | 备注 |
 | :--- | :--- | :--- | :--- |
 | **Wi-Fi + WebSocket** | 低（局域网 ~10–30 ms） | ✅ | **阶段一采用**；PC 一个服务同时托管页面与数据通道 |
-| Wi-Fi + UDP | 最低 | ❌ 浏览器发不了 UDP | 原生 App / ESP32 阶段可选 |
+| Wi-Fi + UDP | 最低 | ❌ 浏览器发不了 UDP | 原生 App 阶段可选 |
 | 蓝牙 BLE | 中 | ❌ 浏览器 Web Bluetooth 支持有限（本方案用 Android 原生 App 做 GATT 外设） | ✅ 阶段五已接入：Android App（BLE Peripheral）↔ PC `bleak`（protocol.md §9） |
 | USB / adb | 低 | 仅调试 | 开发辅助 |
 
-结论：**Wi-Fi 局域网 + WebSocket（wss）**，**蓝牙 BLE** 作为第二种联接方式（Android App 双模，免 Wi-Fi / 证书 / 系统配对；ESP32/Arduino 复用同一 GATT 协议）。
+结论：**Wi-Fi 局域网 + WebSocket（wss）**，**蓝牙 BLE** 作为第二种联接方式（Android App 双模，免 Wi-Fi / 证书 / 系统配对）。
 
 ### 决策 3：采集什么数据、如何运算
 
@@ -83,7 +83,7 @@
 - **阶段一（已实现）**：原始数据采集 + 时间戳 + 序号 + 直传；PC 端显示数值 / 波形 / 采样率 / RTT，并计算示意倾角 `θ = arccos(|a_z| / |a|)`（设备 z 轴与竖直方向的夹角，与符号约定无关）。
 - **阶段二（已实现）**：低通滤波 → 互补滤波姿态解算（单位向量形式，τ=0.4s）→ 动作识别（抛竿 / 提竿 / 收线的阈值状态机）→ 输出 `pose`（30Hz 连续姿态流）与 `event`（动作事件）；全部参数集中在 `gesture/config.py`，支持录制 CSV → 离线回放 → 网格扫描调参。**待办**：真机数据调参（sweep）。
 - **阶段二·ML（规划）**：录制带标签数据后训练手势分类器——主方案：20 维物理特征 + RandomForest；对照：1D-CNN（窗口 1.5s×6 通道）；按 session 分组交叉验证；规则基线用于弱标注与低置信度兜底。
-- **原则**：研究阶段**手机只发原始数据，运算放 PC 端（Python）** —— 便于离线调参、回放录制数据；未来 ESP32 / Arduino 发同样的原始数据即可复用同一套算法。
+- **原则**：研究阶段**手机只发原始数据，运算放 PC 端（Python）** —— 便于离线调参、回放录制数据；Wi-Fi 与 BLE 两条链路复用同一套算法。
 
 ### 决策 4：数据如何交给游戏客户端
 
@@ -102,10 +102,7 @@ controller/
 ├── mobile/
 │   ├── web-controller/      # 手机端 HTTPS 网页（阶段一）
 │   └── android/             # Android 原生 App：Wi-Fi + BLE 双模（阶段三/五）
-├── pc-receiver-demo/        # PC 端接收服务（WS + BLE bleak）+ 实时监视页 + 模拟器
-├── esp32/                   # ESP32 固件（阶段五，待硬件）
-├── arduino/                 # Arduino 固件（阶段五，待硬件）
-└── ...
+└── pc-receiver-demo/        # PC 端接收服务（WS + BLE bleak）+ 实时监视页 + 模拟器
 docs/hardware/
 ├── hardware-link-design.md  # 本文档：方案选型与架构
 └── protocol.md              # 手柄 ↔ PC 通信协议 v0.3（含 BLE §9）
@@ -118,9 +115,9 @@ docs/hardware/
 | 1 | 手机 HTTPS 网页 + Wi-Fi WebSocket + PC 实时显示 | `controller/mobile/web-controller/`、`controller/pc-receiver-demo/`、`protocol.md` | ✅ 已实现 |
 | 2 | 姿态解算 + 动作识别（抛竿 / 提竿 / 收线） | `gesture/` 算法模块 + 录制回放 + 单元/端到端测试 | ✅ 已实现（待真机调参） |
 | 2·ML | 手势分类器（1D-CNN 主 / 特征+RF 对照） | `ml/` 模块 + 训练/评估脚本 + App 标注数据（3 折 GroupKFold） | ✅ 已实现（2026-12-24） |
-| 3 | Android 原生 App（Kotlin，Wi-Fi + BLE 双模） | `controller/mobile/android/` | ✅ 已实现（Wi-Fi 真机联调；BLE 单测 + APK 构建通过） |
+| 3 | Android 原生 App（Kotlin，Wi-Fi + BLE 双模） | `controller/mobile/android/` | ✅ 已实现（Wi-Fi 真机联调；BLE 单测 + APK 构建 + PC 蓝牙扫描实测通过） |
 | 4 | 对接 wjj 的钓鱼客户端 | `frontend/src/controllerBridge.ts` + `docs/hardware/game-integration.md` | ✅ 已实现（v0.3，e2e 通过） |
-| 5 | 蓝牙 BLE（手机端）+ ESP32 / Arduino 固件（复用同一协议） | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` §9；ESP32/Arduino 待硬件 | 🔄 BLE 手机端已接入 |
+| 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC bleak） | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` §9 | ✅ 已实现（单测 + PC 蓝牙扫描实测；手机↔PC 真机链路待实测） |
 
 ## 6. 风险与对策
 

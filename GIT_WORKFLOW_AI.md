@@ -17,7 +17,7 @@ AI 在修改文件时，**默认仅允许改动当前任务所属负责人的目
 | :--- | :--- | :--- | :--- |
 | **wjj** | `wjj` | 编写游戏脚本 -> 至少两个 AI 交叉验证 -> 产出开发文档 -> 人工审核后进入开发 | `docs/scripts/`、`docs/dev/`、`client/`、`server-netty/`、`admin-web/` |
 | **hfy** | `hfy` | 使用 WorkBuddy 搜集与整理素材（图片、音效、音乐、3D 模型、宣传素材） | `assets/`、`marketing/` |
-| **xyh** | `xyh` | 技术研究与外设攻坚（手机 / ESP32 / Arduino + Wi-Fi + 蓝牙连接电脑、空间数据采集、姿态/动作运算及 Demo） | `controller/`、`docs/hardware/` |
+| **xyh** | `xyh` | 技术研究与外设攻坚（手机 + Wi-Fi + 蓝牙连接电脑、空间数据采集、姿态/动作运算及 Demo） | `controller/`、`docs/hardware/` |
 | **pbl** | `pbl` | 全套项目文档与测试报告（需求分析、概要设计、详细设计、测试报告、运营测算文档） | `docs/requirements/`、`docs/design/`、`docs/testing/`、`docs/operations/` |
 
 ---
@@ -34,9 +34,7 @@ fishing-3d-motion/
 │   ├── design/           # [pbl] 概要设计、详细设计文档
 │   ├── testing/          # [pbl] 测试报告、测试用例
 │   └── operations/       # [pbl] 发行推广方案、预算、运营支出与利润测算
-├── controller/           # [xyh] 外设相关代码（ESP32 / Arduino / 手机端 / PC 接收 Demo / 滤波与姿态运算）
-│   ├── esp32/
-│   ├── arduino/
+├── controller/           # [xyh] 外设相关代码（手机端 / PC 接收 Demo / 滤波与姿态运算）
 │   ├── mobile/
 │   └── pc-receiver-demo/
 ├── client/               # [wjj] 3D 钓鱼游戏客户端（支持体感外设 + 键盘操作）
@@ -84,7 +82,7 @@ fishing-3d-motion/
 - `feat/wjj/fishing-action-script`
 - `feat/wjj/netty-user-login`
 - `assets/hfy/water-and-reel-sfx`
-- `exp/xyh/esp32-ble-imu-demo`
+- `exp/xyh/phone-ble-imu-demo`
 - `feat/xyh/cast-motion-algorithm`
 - `docs/pbl/detailed-design-v1`
 
@@ -114,7 +112,7 @@ AI 生成的所有 commit message **必须严格遵循**以下格式，禁止出
 
 ### 2. 本项目专属 `scope`
 - `script`（游戏脚本与动作脚本）
-- `controller`（外设手柄：手机 / ESP32 / Arduino / 空间数据采集与运算）
+- `controller`（外设手柄：手机端 / 空间数据采集与运算）
 - `client`（3D 钓鱼客户端 / 键盘适配）
 - `netty`（Java Netty 用户端后端）
 - `admin`（Java Web 管理端）
@@ -126,10 +124,10 @@ AI 生成的所有 commit message **必须严格遵循**以下格式，禁止出
 ### 3. 提交示例
 
 ```text
-feat(controller): 实现 ESP32 通过蓝牙向 PC 传输 IMU 六轴数据 Demo
+feat(controller): 实现手机通过蓝牙向 PC 传输 IMU 六轴数据 Demo
 
-- 接入 MPU6050 传感器，采样频率设为 100Hz
-- 增加 PC 端 Python/Java 串口及 BLE 接收显示脚本
+- Android App 作为 BLE 外设采集加速度 / 角速度，采样频率设为 60Hz
+- 增加 PC 端 Python BLE 接收与实时显示脚本
 - 初步验证甩竿加速度峰值检测逻辑
 
 Verified-By: xyh
@@ -161,7 +159,7 @@ AI 在本项目中**绝对禁止**执行以下操作（除非用户本人明确�
 4. **禁止使用 `--no-verify`** 跳过 Git hooks 或代码/格式检查。
 5. **禁止擅自删除远程分支或他人创建的本地分支**。
 6. **禁止在合并冲突时直接用 `ours` / `theirs` 盲目覆盖他人代码**：遇到冲突必须暂停，向用户列出冲突文件与差异，由对应模块负责人确认后再解决。
-7. **禁止提交任何敏感信息与私钥**：包括 Wi-Fi 账号密码（ESP32/Arduino 代码中）、数据库密码、API Key、Token、`.env` 文件等；必须改为提交模板文件（如 `wifi_config.example.h`、`application-example.yml`）。
+7. **禁止提交任何敏感信息与私钥**：包括 Wi-Fi 账号密码（控制器 / 网页代码中）、数据库密码、API Key、Token、`.env` 文件等；必须改为提交模板文件（如 `application-example.yml`、`.env.example`）。
 
 ---
 
@@ -171,7 +169,6 @@ AI 在本项目中**绝对禁止**执行以下操作（除非用户本人明确�
 
 1. **禁止直接提交编译产物与临时文件**：
    - Java / Maven / Gradle：`target/`、`build/`、`*.class`、`*.jar`（非必要依赖）
-   - 硬件开发（ESP32 / Arduino）：`.pio/`、`build/`、`*.elf`、`*.bin`（除非发布版固件）
    - 系统与 IDE：`.DS_Store`、`Thumbs.db`、`.idea/`、`.vscode/`、`*.log`
 2. **大体积素材管理（Git LFS）**：
    - 单文件超过 **5 MB** 的素材（如 `.wav`、`.mp3`、`.fbx`、`.glb`、`.png`、`.mp4`、`.psd`、`.pptx`）必须配置 **Git LFS**（在 `.gitattributes` 中声明），禁止直接以普通 blob 提交导致仓库膨胀。
@@ -208,7 +205,7 @@ AI 在本项目中**绝对禁止**执行以下操作（除非用户本人明确�
 - 简述本次做了什么、解决了什么问题
 
 ## AI 交叉验证 / 测试记录
-- 验证方式（如：本地实测 ESP32 蓝牙连接 PC 延迟 < 20ms / 双 AI 交叉核对开发文档）
+- 验证方式（如：本地实测手机蓝牙连接 PC 延迟 < 20ms / 双 AI 交叉核对开发文档）
 - 截图或日志摘要
 
 ## 审核人
@@ -234,19 +231,19 @@ git fetch origin
 git checkout develop
 git pull origin develop
 
-# 3. 按规范创建任务分支（示例：xyh 做 ESP32 空间数据采集）
-git checkout -b exp/xyh/esp32-imu-capture
+# 3. 按规范创建任务分支（示例：xyh 做手机体感数据采集）
+git checkout -b exp/xyh/phone-imu-capture
 
 # 4. 完成开发/文档编写后，检查改动范围
 git status
 git diff
 
 # 5. 仅暂存本次任务相关文件（避免盲目 git add .）
-git add controller/esp32/ docs/hardware/
+git add controller/mobile/ docs/hardware/
 
 # 6. 按 Conventional Commits 规范提交
-git commit -m "feat(controller): 新增 ESP32 空间姿态采集与串口输出 Demo"
+git commit -m "feat(controller): 新增手机体感数据采集与 PC 显示 Demo"
 
 # 7. 推送当前任务分支并等待人工审核 / 提 PR
-git push -u origin exp/xyh/esp32-imu-capture
+git push -u origin exp/xyh/phone-imu-capture
 ```

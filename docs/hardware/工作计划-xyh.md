@@ -13,7 +13,7 @@
 - 编写 Demo：手柄数据实时传输到电脑并显示
 - 为游戏客户端（wjj）提供可接入的控制输入接口
 
-目标设备范围：**手机（Android 原生 App）、ESP32、Arduino**；联接方式需覆盖 **Wi-Fi + 蓝牙**。
+目标设备范围：**手机（Android 原生 App）**；联接方式覆盖 **Wi-Fi + 蓝牙**。（ESP32 / Arduino 开发板固件已移出本项目范围。）
 （iOS 原生 App 开发不在本项目范围内；网页版仍兼容 Android / iOS 浏览器，作为免安装备用控制器。）
 
 ## 2. 技术路线与分阶段计划
@@ -22,19 +22,19 @@
 | :---: | :--- | :---: | :--- |
 | 1 | 手机 HTTPS 网页 → Wi-Fi WebSocket → PC 实时显示（联通攻坚） | ✅ 已完成 | `controller/mobile/web-controller/`、`controller/pc-receiver-demo/`、`protocol.md` v0.1 |
 | 2 | 姿态解算 + 钓鱼动作识别（抛竿 / 提竿 / 收线） | ✅ 已完成（规则 + 1D-CNN 主检测器，2026-12-24 用 App 数据重训） | PC 端算法模块、数据录制/回放、协议 v0.2（pose / event） |
-| 3 | Android 原生 App（Kotlin）：Wi-Fi + 蓝牙 BLE 双模 | ✅ 已完成（Wi-Fi 真机联调通过；BLE 代码/单测/APK 构建通过，真机蓝牙待有蓝牙适配器的电脑实测） | `controller/mobile/android/` |
+| 3 | Android 原生 App（Kotlin）：Wi-Fi + 蓝牙 BLE 双模 | ✅ 已完成（Wi-Fi 真机联调通过；BLE 单测/APK 构建通过，PC 蓝牙适配器扫描实测通过） | `controller/mobile/android/` |
 | 4 | 对接 wjj 的 3D 钓鱼客户端（联调：甩手机 → 游戏抛竿） | ✅ 初版已跑通（v0.3，`frontend/e2e/controller.mjs` 通过） | [game-integration.md](./game-integration.md)、`frontend/src/controllerBridge.ts` |
-| 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC `bleak`）+ ESP32 / Arduino 固件 | 🔄 手机 BLE 双模已实现（编解码/会话管线单测 6/6、APK 构建通过；无蓝牙适配器的机器上 `--ble` 仅提示不开崩）；ESP32/Arduino 待硬件 | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3（§9） |
+| 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC `bleak`） | ✅ 已实现（编解码/会话管线/扫描匹配单测 7/7、APK 构建通过、PC 蓝牙适配器扫描实测通过；手机↔PC 真机链路待实测） | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3（§9） |
 
-**关键设计原则**：手机（及以后的开发板）只发**原始数据**，滤波 / 姿态解算 / 动作识别全部放在 PC 端 —— 这样算法可以离线调参、录制回放，ESP32 / Arduino 发同样的原始数据即可复用整套算法。
+**关键设计原则**：手机只发**原始数据**，滤波 / 姿态解算 / 动作识别全部放在 PC 端 —— 这样算法可以离线调参、录制回放，Wi-Fi 与 BLE 两条链路也复用同一套算法。
 
 ## 3. 关键技术决策（已确定）
 
 | 决策点 | 结论 | 理由 |
 | :--- | :--- | :--- |
 | 手机端形态 | 先用 HTTPS 网页（浏览器通用），后补 Android 原生 App（Wi-Fi + BLE 双模） | 网页免安装；原生 App 负责后台运行与蓝牙外设。**不做 iOS 原生 App** |
-| 联接方式 | Wi-Fi 局域网 + WebSocket；蓝牙 BLE（Android GATT 外设 ↔ PC `bleak`） | Wi-Fi 延迟低（~10–30ms）；BLE 免 Wi-Fi / 证书 / 系统配对，并可供 ESP32/Arduino 复用（协议 v0.3） |
-| 运算位置 | PC 端（Python） | 便于调参与回放；开发板可复用同一协议 |
+| 联接方式 | Wi-Fi 局域网 + WebSocket；蓝牙 BLE（Android GATT 外设 ↔ PC `bleak`） | Wi-Fi 延迟低（~10–30ms）；BLE 免 Wi-Fi / 证书 / 系统配对（协议 v0.3） |
+| 运算位置 | PC 端（Python） | 便于调参与回放；Wi-Fi / BLE 链路共用同一管线 |
 | 与游戏对接 | JSON over WebSocket（引擎无关） | Unity / Godot / Web / Python 均可接入 |
 
 ## 4. 当前进展与检查交付物
@@ -61,7 +61,7 @@
 | :--- | :--- |
 | 本周 | 阶段二完成：甩手机 → PC 检测出「抛竿」事件并显示 |
 | 客户端就绪后 | 阶段四：与 wjj 联调，体感抛竿进游戏 |
-| 期末前 | 阶段五：ESP32/Arduino 固件（蓝牙 BLE 手机端已接入） |
+| 期末前 | 阶段五：Android App 蓝牙 BLE 接入完成 |
 
 ## 5. 风险与对策
 

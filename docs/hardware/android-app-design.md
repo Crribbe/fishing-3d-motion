@@ -9,7 +9,7 @@
 把阶段一验证过的 **手机（HTTPS 网页）→ Wi-Fi WebSocket → PC** 链路，升级为 **Android 原生 App**：
 
 - 摆脱浏览器限制：传感器权限、采样频率、后台运行在各浏览器上限制各不相同；
-- **蓝牙（BLE）**：App 作为 BLE 外设（GATT Server）直连 PC，免 Wi-Fi / 证书 / 系统配对；同一 GATT 协议供 ESP32/Arduino 复用；
+- **蓝牙（BLE）**：App 作为 BLE 外设（GATT Server）直连 PC，免 Wi-Fi / 证书 / 系统配对；
 - 最终形态是给「潮汐渔港」3D 游戏的体感控制器。
 
 **架构决策：App 是「哑终端」。** 所有姿态解算、手势识别（规则 + ML）、参数配置都留在 PC 端。
@@ -17,7 +17,7 @@
 
 1. 已有 PC 端完整管线（`gesture/` 规则 + `ml/` 训练/推理）可以直接复用，App 零改动即可接入；
 2. 算法迭代只需改 PC 端，不用重新打包安装 App；
-3. 协议（`docs/hardware/protocol.md`）不变，网页版 / Android / ESP32 是同一个服务端的多种客户端（BLE 同样解码为相同消息结构）。
+3. 协议（`docs/hardware/protocol.md`）不变，网页版 / Android App 是同一个服务端的多种客户端（BLE 同样解码为相同消息结构）。
 
 ## 2. 架构
 

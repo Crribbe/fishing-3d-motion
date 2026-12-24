@@ -1,6 +1,6 @@
 """BLE 体感手柄二进制帧编解码与分包重组（纯 Python，无外部依赖）。
 
-与 Android 端 ``BlePeripheralController.kt``（及未来 ESP32/Arduino BLE 固件）共用同一 GATT 协议：
+与 Android 端 ``BlePeripheralController.kt`` 共用同一 GATT 协议：
 
 - Service UUID:     ``a7b50001-3d4e-4b9a-9f12-546964654861``
 - Sensor Notify:    ``a7b50002-3d4e-4b9a-9f12-546964654861``  (Phone -> PC, 二进制帧 ≤ 20 字节)

@@ -288,8 +288,8 @@ PC 端互补滤波姿态解算的连续输出，供监视页画鱼竿、游戏�
 
 ## 9. v0.3 增量（蓝牙 BLE 传输层协议）
 
-面向无 Wi-Fi / AP 隔离 / 后续 ESP32 & Arduino 开发板场景，新增 **BLE GATT 传输层**。
-手机原生 App（Android Peripheral）与未来开发板固件共用同一套 GATT UUID 与二进制帧格式；
+面向无 Wi-Fi / AP 隔离场景，新增 **BLE GATT 传输层**。
+手机原生 App（Android Peripheral）使用以下 GATT UUID 与二进制帧格式；
 PC 端 `ble_receiver.py`（基于 `bleak`）将收到的 BLE 数据解码为与 v0.1/v0.2 完全等价的消息字典，喂入共享的 `ControllerSession`，**监视页与 3D 游戏客户端零改动**。
 
 ### 9.1 GATT Service 与特征值
@@ -297,9 +297,9 @@ PC 端 `ble_receiver.py`（基于 `bleak`）将收到的 BLE 数据解码为与 
 | 项目 | UUID | 方向 / 属性 | 用途 |
 | :--- | :--- | :--- | :--- |
 | Service | `a7b50001-3d4e-4b9a-9f12-546964654861` | Primary Service | 广播主包携带该 128-bit UUID（设备名放 ScanResponse） |
-| Sensor Notify | `a7b50002-3d4e-4b9a-9f12-546964654861` | Phone/MCU → PC (`NOTIFY`) | 紧凑小端序二进制 IMU 帧（≤20 字节） |
-| Control TX | `a7b50003-3d4e-4b9a-9f12-546964654861` | Phone/MCU → PC (`NOTIFY`) | UTF-8 NDJSON 控制消息（`hello` / `calib` / `label` / `stats` / `ping`） |
-| Command RX | `a7b50004-3d4e-4b9a-9f12-546964654861` | PC → Phone/MCU (`WRITE` / `WRITE_NO_RESPONSE`) | UTF-8 NDJSON 下行响应（`calib` 状态 / `pong`） |
+| Sensor Notify | `a7b50002-3d4e-4b9a-9f12-546964654861` | Phone → PC (`NOTIFY`) | 紧凑小端序二进制 IMU 帧（≤20 字节） |
+| Control TX | `a7b50003-3d4e-4b9a-9f12-546964654861` | Phone → PC (`NOTIFY`) | UTF-8 NDJSON 控制消息（`hello` / `calib` / `label` / `stats` / `ping`） |
+| Command RX | `a7b50004-3d4e-4b9a-9f12-546964654861` | PC → Phone (`WRITE` / `WRITE_NO_RESPONSE`) | UTF-8 NDJSON 下行响应（`calib` 状态 / `pong`） |
 
 ### 9.2 二进制传感器帧（Sensor Notify，小端序）
 

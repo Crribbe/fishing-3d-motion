@@ -4,7 +4,7 @@
 
     手机 App / 网页（Wi-Fi wss://） ──┐
                                      ├─► ControllerSession ─► GesturePipeline ─► pose / event 广播
-    手机 App / ESP32（蓝牙 BLE）  ───┘         └─ 录制 CSV / 可选 ML 识别              ├─ role=monitor
+    手机 App（蓝牙 BLE）          ───┘         └─ 录制 CSV / 可选 ML 识别              ├─ role=monitor
                                                                                      └─ role=game
 
 路由：
@@ -553,7 +553,7 @@ def _print_banner(
         target = ble_address or f"名称前缀 '{ble_name}' / UUID {BLE_SERVICE_UUID}"
         print(f" 蓝牙 BLE:     已启用（自动扫描 {target}）")
     else:
-        print(" 蓝牙 BLE:     未启用（加 --ble 参数开启手机/ESP32 蓝牙直连）")
+        print(" 蓝牙 BLE:     未启用（加 --ble 参数开启手机蓝牙直连）")
     if record_dir is not None:
         print(f" 录制目录:     {record_dir}")
     if ml_model_dir:
@@ -580,7 +580,7 @@ def main() -> None:
     parser.add_argument("--ml-model", default=None,
                         help="启用 ML 手势分类器：模型目录（如 ml/models，含 meta.json）；不传则只用规则状态机")
     parser.add_argument("--ble", action="store_true",
-                        help="启用蓝牙 BLE 接收模式（自动扫描并连接 Android App / ESP32 手柄）")
+                        help="启用蓝牙 BLE 接收模式（自动扫描并连接 Android App 手柄）")
     parser.add_argument("--ble-name", default=BLE_DEVICE_NAME_PREFIX,
                         help=f"BLE 手柄名称前缀（默认 {BLE_DEVICE_NAME_PREFIX}）")
     parser.add_argument("--ble-address", default=None,
