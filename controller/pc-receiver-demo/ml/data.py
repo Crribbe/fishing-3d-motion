@@ -33,17 +33,20 @@ class Session:
     labels: list[dict] = field(default_factory=list)   # [{"t": ms, "gesture": str}]
 
 
-def discover_sessions(root: Path) -> list[tuple[str, Path, Path | None]]:
+def discover_sessions(root: Path, labels_name: str = "labels.csv") -> list[tuple[str, Path, Path | None]]:
     """找出 recordings 根目录下的全部录制会话。
 
     支持两种布局：
     - recordings/<时间戳>/session-*.csv + labels.csv（server.py --record 的产物）
     - 直接传一个含 session-*.csv 的目录
+
+    labels_name：标签文件名（默认 labels.csv；用 ml.align_labels 对齐后的标签时传
+    "labels.aligned.csv"）。
     """
     root = Path(root)
     out: list[tuple[str, Path, Path | None]] = []
     if any(root.glob("session-*.csv")):
-        labels = root / "labels.csv" if (root / "labels.csv").exists() else None
+        labels = root / labels_name if (root / labels_name).exists() else None
         for csv_path in sorted(root.glob("session-*.csv")):
             out.append((f"{root.name}/{csv_path.stem}", csv_path, labels))
         return out
@@ -51,7 +54,7 @@ def discover_sessions(root: Path) -> list[tuple[str, Path, Path | None]]:
         csv_files = sorted(d.glob("session-*.csv"))
         if not csv_files:
             continue
-        labels = d / "labels.csv" if (d / "labels.csv").exists() else None
+        labels = d / labels_name if (d / labels_name).exists() else None
         for csv_path in csv_files:
             out.append((f"{d.name}/{csv_path.stem}", csv_path, labels))
     return out
@@ -118,12 +121,28 @@ def resample(session: Session, hz: float = SAMPLE_HZ) -> tuple[np.ndarray, np.nd
 #（在线推理时窗口结尾相对动作的位置本来就会漂移 0~300ms）。0 = 原窗口。
 SHIFT_AUG = (0, 6, 12, 18)
 
+# 「窗口结尾这一刻是否刚发生动作」的 idle 判定（与在线事件检测语义一致）：
+# 只要求窗口**尾部**最近 IDLE_TAIL_SAMPLES 个样本不落在动作附近；窗口较早部分含刚刚做完的
+# 动作也算 idle —— 教模型「动作过后约 0.5s 概率要回落」，迟滞（p_release=0.5）才能释放、
+# 连续动作（间隔 1.5–2.5s < 窗口长）才能逐个触发。
+# （若 idle 排除"窗口任何位置与动作重叠"，相邻动作概率会一直 ≈1.0，只触发第一次。）
+IDLE_TAIL_SAMPLES = 27        # 0.45 s @60Hz：窗口尾部「当前活跃」判定区
+IDLE_PRE_MARGIN_SAMPLES = 6   # 动作点前 0.1s 不取 idle（临界窗不硬标负类）
+
 
 def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
-                         idle_every: int = 2, margin: int = 8,
-                         shift_aug: tuple[int, ...] = SHIFT_AUG
+                         idle_every: int = 2,
+                         shift_aug: tuple[int, ...] = SHIFT_AUG,
+                         idle_tail: int = IDLE_TAIL_SAMPLES,
+                         idle_pre_margin: int = IDLE_PRE_MARGIN_SAMPLES
                          ) -> tuple[np.ndarray, np.ndarray]:
-    """从一个 session 截出带标签窗口。返回 (windows (n, window, 6), labels (n,) str)。"""
+    """从一个 session 截出带标签窗口。返回 (windows (n, window, 6), labels (n,) str)。
+
+    标签语义 = 「窗口结尾这一刻是否刚发生某动作」：
+    - cast / lift：窗口结尾 = 对齐后的动作时刻 + SHIFT_AUG（0..300ms）；
+    - reel：窗口结尾在 reel_start→reel_stop 之间每 hop 取一个；
+    - idle：窗口尾部 [c-idle_tail+1, c] 不与任何动作活跃区间相交（窗口前半段含旧动作也算 idle）。
+    """
     t_grid, acc, rot, t0 = resample(session)
     n = len(t_grid)
     if n < window:
@@ -136,7 +155,8 @@ def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
 
     # 每个条目是 (窗口结尾样本下标 c, 标签)：窗口 = x[c - window : c]，与在线环形缓冲同构
     picked: list[tuple[int, str]] = []
-    spans: list[tuple[int, int]] = []                    # 手势占用区间（idle 要避开）
+    # 动作活跃区间（样本下标，含端点）：cast/lift 是单个动作点 (idx, idx)；reel 是 [start, stop]
+    active: list[tuple[int, int]] = []
     labels = session.labels
     shifts = tuple(sorted(set(shift_aug))) if shift_aug else (0,)
     i = 0
@@ -146,7 +166,7 @@ def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
         if g in ("cast", "lift"):
             for d in shifts:
                 picked.append((idx + d, g))
-            spans.append((idx - window, idx + shifts[-1]))
+            active.append((idx, idx))
             i += 1
         elif g == "reel_start":
             j = i + 1
@@ -160,18 +180,18 @@ def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
                     centers = [(s_idx + e_idx) // 2]
                 for c in centers:
                     picked.append((c, "reel"))
-                spans.append((s_idx, e_idx))
+                active.append((s_idx, e_idx))
                 i = j + 1
             else:
                 i += 1
         else:                                            # 孤立的 reel_stop
             i += 1
 
-    # idle：尾随窗口 [c-window, c] 与任何手势区间都不重叠
+    # idle：只看窗口尾部 [c - idle_tail + 1, c] 是否落在动作活跃区间附近
     stride = hop * max(1, idle_every)
     for c in range(window, n + 1, stride):
-        s = c - window
-        if any(not (c < gs - margin or s > ge + margin) for gs, ge in spans):
+        tail_start = c - idle_tail + 1
+        if any(c >= gs - idle_pre_margin and tail_start <= ge for gs, ge in active):
             continue
         picked.append((c, "idle"))
 
@@ -189,15 +209,46 @@ def windows_from_session(session: Session, window: int = WINDOW, hop: int = HOP,
     return np.asarray(out_w, dtype=np.float64), np.asarray(out_y, dtype=object)
 
 
-def build_dataset(root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """→ windows (n, WINDOW, 6), labels (n,) str, groups (n,) str（按 session 分组）。"""
-    entries = discover_sessions(Path(root))
+_LABEL_GESTURES = ("cast", "lift", "reel_start", "reel_stop")
+
+
+def _labels_file_has_rows(path: Path) -> bool:
+    """标签文件里是否至少有 1 条有效打点。"""
+    try:
+        with open(path, newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                if (row.get("gesture") or "").strip() in _LABEL_GESTURES:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def build_dataset(root: Path, labels_name: str = "labels.csv") -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """→ windows (n, WINDOW, 6), labels (n,) str, groups (n,) str（按 session 分组）。
+
+    只收录「所在录制目录有有效打点」的 session：
+    - 同目录内没打点的 session（负向语料 / 纯 idle）照常收录 → 全部截成 idle 窗口；
+    - 整个目录都没有有效打点（试录 / 联调测试录制）会被跳过，避免被整段当成 idle 负样本。
+    """
+    entries = discover_sessions(Path(root), labels_name)
     if not entries:
         raise FileNotFoundError(f"没有在 {root} 找到 session-*.csv")
     all_w: list[np.ndarray] = []
     all_y: list[np.ndarray] = []
     all_g: list[str] = []
+    skipped: list[str] = []
+    checked: dict[Path, bool] = {}
     for name, csv_path, labels_path in entries:
+        if labels_path is None:
+            skipped.append(name)
+            continue
+        lp = Path(labels_path)
+        if lp not in checked:
+            checked[lp] = _labels_file_has_rows(lp)
+        if not checked[lp]:
+            skipped.append(name)
+            continue
         session = load_session(name, csv_path, labels_path)
         w, y = windows_from_session(session)
         if len(w) == 0:
@@ -205,8 +256,11 @@ def build_dataset(root: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         all_w.append(w)
         all_y.append(y)
         all_g.extend([name] * len(y))
+    if skipped:
+        shown = ", ".join(skipped[:4]) + (" …" if len(skipped) > 4 else "")
+        print(f"（跳过 {len(skipped)} 个无打点标签的 session：{shown}）")
     if not all_w:
-        raise ValueError("找到了录制文件，但没有截出任何有效窗口（数据太短或格式不符？）")
+        raise ValueError("找到了录制文件，但没有截出任何有效窗口（数据太短、没有打点或格式不符？）")
     return np.concatenate(all_w), np.concatenate(all_y), np.asarray(all_g, dtype=object)
 
 

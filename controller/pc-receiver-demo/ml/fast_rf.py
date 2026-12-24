@@ -27,6 +27,7 @@ class FastRandomForest:
         trees = rf.estimators_
         n_trees = len(trees)
         max_nodes = max(t.tree_.node_count for t in trees)
+        self.max_depth = max(t.get_depth() for t in trees)
         left = np.full((n_trees, max_nodes), -1, dtype=np.int64)
         right = np.full((n_trees, max_nodes), -1, dtype=np.int64)
         feature = np.zeros((n_trees, max_nodes), dtype=np.int64)
@@ -51,13 +52,17 @@ class FastRandomForest:
         self.value = value
 
     def predict_proba(self, x: np.ndarray) -> np.ndarray:
-        xs = np.asarray(x, dtype=np.float64).ravel()
+        xs = np.asarray(x, dtype=np.float64)
+        if xs.ndim != 1:
+            raise ValueError(
+                f"FastRandomForest.predict_proba 只接受单个样本的 1D 特征向量，收到 shape={xs.shape}"
+            )
         if self.mean is not None:
             xs = (xs - self.mean) / self.scale
         node = np.zeros(self.n_trees, dtype=np.int64)
         rows = np.arange(self.n_trees)
-        # 层序遍历：每轮把所有还没到叶子的树往前推一层
-        for _ in range(64):
+        # 层序遍历：每轮把所有还没到叶子的树往前推一层（最多 树深 轮即可到达叶子）
+        for _ in range(self.max_depth + 1):
             cur_left = self.left[rows, node]
             active = cur_left >= 0
             if not active.any():
