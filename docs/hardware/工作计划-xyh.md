@@ -25,6 +25,7 @@
 | 3 | Android 原生 App（Kotlin）：Wi-Fi + 蓝牙 BLE 双模 | ✅ 已完成（Wi-Fi 真机联调通过；BLE 单测/APK 构建通过，PC 蓝牙适配器扫描实测通过） | `controller/mobile/android/` |
 | 4 | 对接 wjj 的 3D 钓鱼客户端（联调：甩手机 → 游戏抛竿） | ✅ 初版已跑通（v0.3，`frontend/e2e/controller.mjs` 通过） | [game-integration.md](./game-integration.md)、`frontend/src/controllerBridge.ts` |
 | 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC `bleak`） | ✅ 已实现（编解码/会话管线/扫描匹配单测 7/7、APK 构建通过、PC 蓝牙适配器扫描实测通过；手机↔PC 真机链路待实测） | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3（§9） |
+| 6 | 一体化展示 App（WebView 游戏画面 + 原生手柄）、签名 APK、一键启动脚本 | ✅ 已完成（v1.0.0 签名 release APK 构建通过；真机一体模式演示待验） | [demo-guide.md](./demo-guide.md)、`controller/start-demo.cmd`、`release/TideHarbor-v1.0.0.apk`（本地） |
 
 **关键设计原则**：手机只发**原始数据**，滤波 / 姿态解算 / 动作识别全部放在 PC 端 —— 这样算法可以离线调参、录制回放，Wi-Fi 与 BLE 两条链路也复用同一套算法。
 
@@ -61,7 +62,7 @@
 | :--- | :--- |
 | 本周 | 阶段二完成：甩手机 → PC 检测出「抛竿」事件并显示 |
 | 客户端就绪后 | 阶段四：与 wjj 联调，体感抛竿进游戏 |
-| 期末前 | 阶段五：Android App 蓝牙 BLE 接入完成 |
+| 期末前 | 阶段五：Android App 蓝牙 BLE 接入完成；阶段六：一体化展示 App（v1.0.0 APK） |
 
 ## 5. 风险与对策
 

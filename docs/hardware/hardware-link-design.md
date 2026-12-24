@@ -118,6 +118,7 @@ docs/hardware/
 | 3 | Android 原生 App（Kotlin，Wi-Fi + BLE 双模） | `controller/mobile/android/` | ✅ 已实现（Wi-Fi 真机联调；BLE 单测 + APK 构建 + PC 蓝牙扫描实测通过） |
 | 4 | 对接 wjj 的钓鱼客户端 | `frontend/src/controllerBridge.ts` + `docs/hardware/game-integration.md` | ✅ 已实现（v0.3，e2e 通过） |
 | 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC bleak） | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` §9 | ✅ 已实现（单测 + PC 蓝牙扫描实测；手机↔PC 真机链路待实测） |
+| 6 | 一体化展示 App（WebView 游戏画面 + 原生手柄，一个 APK 展示成果） | `controller/start-demo.cmd`、`release/TideHarbor-v1.0.0.apk`（本地）、[demo-guide.md](./demo-guide.md) | ✅ 已实现（v1.0.0 签名 APK 构建通过；真机演示待验） |
 
 ## 6. 风险与对策
 

@@ -81,6 +81,8 @@ java -jar target\tide-harbor-0.1.0.jar
   [android/README](../../controller/mobile/android/README.md)）；
 - 或手机网页 `https://<PC-IP>:8443/phone`（注意：Chrome 网页版的陀螺仪通道与原生 App 不同，规则阈值按原生陀螺仪调的，
   演示请优先用 App）。
+- **一体展示 App（v1.0.0）**：游戏画面（WebView）+ 手柄在同一个 APK 里，点「进入游戏画面（体感展示）」即可单手机演示；
+  PC 端双击 `controller/start-demo.cmd` 一键启动，详见 [demo-guide.md](./demo-guide.md)。
 
 **可选：蓝牙（BLE）模式**（不用 Wi-Fi/IP，阶段五已实现手机侧）：
 
