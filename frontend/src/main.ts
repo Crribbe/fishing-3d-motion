@@ -1186,6 +1186,24 @@ async function requestLookLock(): Promise<void> {
 }
 
 /**
+ * Called right after a catch summary closes: the player is still standing in the spot,
+ * so slip straight back into the locked first-person view instead of showing the
+ * "click to resume" overlay for every single fish. A rejected request (for example
+ * right after the player pressed Esc) simply leaves the overlay as the manual fallback.
+ */
+async function resumeLookAfterCatch(): Promise<void> {
+  if (!state.spotId || state.pointerLocked || state.compatMode
+    || state.modal.kind !== null || state.cinematic) {
+    return;
+  }
+  try {
+    await scene.requestPointerLock();
+  } catch {
+    // The overlay stays visible; the player can click it when they are ready.
+  }
+}
+
+/**
  * Compatibility mode keeps the game fully playable when Pointer Lock is denied
  * (for example inside an iframe/webview). The cursor stays visible: move the mouse
  * over the water to look around, and hold the left button while dragging to swing.
@@ -1541,6 +1559,7 @@ function closeModal(): void {
     state.lastGesturePower = 0;
     scene.setFishingPhase('idle');
     updateGestureHud();
+    void resumeLookAfterCatch();
   }
   if (wasPk) {
     state.pk.result = null;

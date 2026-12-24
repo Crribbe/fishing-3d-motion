@@ -50,7 +50,7 @@ Write-Host 'Building Windows app-image (bundled Java 21 runtime, windowed launch
 $jpackageArgs = @(
     '--type', 'app-image',
     '--name', 'TideHarbor',
-    '--app-version', '0.4.0',
+    '--app-version', '0.4.1',
     '--vendor', 'Tide Harbor',
     '--description', 'Tide Harbor V0.4 - first-person shore walking and PK arena',
     '--input', $inputDir,

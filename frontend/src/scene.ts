@@ -151,9 +151,9 @@ interface StruggleProfile {
 
 const SPOT_IDS = ['dawn_pier', 'coral_bay', 'abyss_bay'] as const;
 const LOOK_SENSITIVITY = 0.0022;
-const YAW_LIMIT = 1.05;
-const PITCH_MIN = -0.65;
-const PITCH_MAX = 0.22;
+/** The horizon is free: yaw wraps through a full turn instead of stopping at ±60°. */
+const PITCH_MIN = -1.25;
+const PITCH_MAX = 1.25;
 const ROD_BASE_Y = -0.29;
 const ROD_BASE_X = -1.16;
 const CATCH_ANIMATION_SECONDS = 1.05;
@@ -502,7 +502,9 @@ export class HarborScene {
     if (this.mode !== 'spot') {
       return;
     }
-    this.yaw = clamp(this.yaw - dx * LOOK_SENSITIVITY, -YAW_LIMIT, YAW_LIMIT);
+    // Wrap instead of clamping so the player can keep turning a full 360°.
+    const nextYaw = this.yaw - dx * LOOK_SENSITIVITY;
+    this.yaw = Math.atan2(Math.sin(nextYaw), Math.cos(nextYaw));
     this.pitch = clamp(this.pitch - dy * LOOK_SENSITIVITY, PITCH_MIN, PITCH_MAX);
     this.applyCameraRotation();
     if (this.charging) {
