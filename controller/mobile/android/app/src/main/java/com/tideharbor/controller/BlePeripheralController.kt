@@ -137,6 +137,11 @@ class BlePeripheralController(
     @Volatile private var controlSubscribed = false
     @Volatile private var mtuSize = 23
 
+    // 广播参数缓存：连接建立后系统会停止广播，断连后需要用同一组参数重新 startAdvertising
+    private var advSettings: AdvertiseSettings? = null
+    private var advData: AdvertiseData? = null
+    private var advScanResponse: AdvertiseData? = null
+
     // 串行通知调度状态（全部在 lock 保护下读写）
     private var inFlight = false
     private var inFlightSinceMs = 0L
@@ -229,33 +234,49 @@ class BlePeripheralController(
         mtuSize = 23
         resetLinkBuffers()
 
-        val advSettings = AdvertiseSettings.Builder()
+        val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(true)
             .build()
 
         // 主广播包仅带 128-bit Service UUID（固定 21 字节，不超 31B 上限）
-        val advData = AdvertiseData.Builder()
+        val data = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .addServiceUuid(ParcelUuid(SERVICE_UUID))
             .build()
 
         // 扫描响应带设备名，方便 PC 日志与扫描列表展示
-        val scanResponse = AdvertiseData.Builder()
+        val scanResp = AdvertiseData.Builder()
             .setIncludeDeviceName(true)
             .build()
 
-        try {
-            leAdvertiser.startAdvertising(advSettings, advData, scanResponse, advertiseCallback)
-        } catch (e: Exception) {
+        advSettings = settings
+        advData = data
+        advScanResponse = scanResp
+
+        if (!startAdvertising()) {
             stop()
-            listener.onBleFatalError("启动 BLE 广播失败：${e.message ?: e.javaClass.simpleName}")
+            listener.onBleFatalError("启动 BLE 广播失败")
             return false
         }
 
         listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
         return true
+    }
+
+    /** 用缓存的参数启动广播；失败返回 false（由调用方决定是报错还是忽略）。 */
+    private fun startAdvertising(): Boolean {
+        val leAdvertiser = advertiser ?: return false
+        val settings = advSettings ?: return false
+        val data = advData ?: return false
+        val scanResp = advScanResponse ?: return false
+        return try {
+            leAdvertiser.startAdvertising(settings, data, scanResp, advertiseCallback)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun stop() {
@@ -265,6 +286,9 @@ class BlePeripheralController(
         controlSubscribed = false
         val device = connectedDevice
         connectedDevice = null
+        advSettings = null
+        advData = null
+        advScanResponse = null
         resetLinkBuffers()
 
         try {
@@ -382,6 +406,10 @@ class BlePeripheralController(
         if (!ok) {
             synchronized(lock) {
                 inFlight = false
+                if (nextChar.uuid == CONTROL_TX_CHAR_UUID && controlQueue.size < MAX_CONTROL_QUEUE) {
+                    // 控制消息按行重组，分片不能丢：放回队首等待下次重发（传感器帧丢一帧无所谓）
+                    controlQueue.addFirst(nextPayload)
+                }
             }
         }
     }
@@ -416,10 +444,16 @@ class BlePeripheralController(
 
         override fun onStartFailure(errorCode: Int) {
             if (!started) return
+            if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) {
+                // 广播仍在运行（例如断连后重新广播时旧广播尚未停止）：视为成功
+                if (connectedDevice == null) {
+                    listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+                }
+                return
+            }
             val detail = when (errorCode) {
                 ADVERTISE_FAILED_DATA_TOO_LARGE -> "广播包超长"
                 ADVERTISE_FAILED_TOO_MANY_ADVERTISERS -> "系统广播实例已满"
-                ADVERTISE_FAILED_ALREADY_STARTED -> "广播已在运行"
                 ADVERTISE_FAILED_FEATURE_UNSUPPORTED -> "硬件不支持 BLE 广播"
                 else -> "错误码 $errorCode"
             }
@@ -451,6 +485,8 @@ class BlePeripheralController(
                             listener.onBleStreamingChanged(false)
                         }
                         if (started) {
+                            // Android 在连接建立后通常会停止广播：断连后重启广播，等 PC 自动重连
+                            startAdvertising()
                             listener.onBleStatus("PC 已断开 · BLE 广播中，等待重新连接…")
                         }
                     }
