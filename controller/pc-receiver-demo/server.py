@@ -1,19 +1,21 @@
-"""PC 端接收与显示服务（第一阶段 Demo + 第二阶段姿态解算/动作识别）。
+"""PC 端接收与显示服务（支持 Wi-Fi WebSocket 与蓝牙 BLE 双模接入）。
 
-架构（详见 docs/hardware/hardware-link-design.md）::
+架构（详见 docs/hardware/hardware-link-design.md、docs/hardware/protocol.md）::
 
-    手机浏览器页面（HTTPS） --wss://--> 本服务 --wss://--> PC 监视页面 / 游戏客户端
-                    └── motion/orient/calib ──► GesturePipeline ──► pose / event 广播
+    手机 App / 网页（Wi-Fi wss://） ──┐
+                                     ├─► ControllerSession ─► GesturePipeline ─► pose / event 广播
+    手机 App（蓝牙 BLE）          ───┘         └─ 录制 CSV / 可选 ML 识别              ├─ role=monitor
+                                                                                     └─ role=game
 
 路由：
     GET  /                   PC 实时监视页面
-    GET  /phone              手机端体感手柄页面
-    GET  /api/info           返回本机局域网访问地址（给监视页展示手机链接）
-    WS   /ws?role=phone      接收手机发来的传感器数据，喂给姿态/动作管线并转发
+    GET  /phone              手机端体感手柄页面（Wi-Fi 网页版）
+    GET  /api/info           返回本机局域网访问地址与 BLE 状态
+    WS   /ws?role=phone      接收 Wi-Fi 手机发来的传感器数据，喂给姿态/动作管线并转发
     WS   /ws?role=monitor    监视页面订阅通道（全部消息）
     WS   /ws?role=game       游戏客户端订阅通道（仅 status / pose / event，给 wjj）
 
-消息协议见 docs/hardware/protocol.md（v0.1 消息 + v0.2 的 pose/event/calib）。
+消息协议见 docs/hardware/protocol.md（v0.1/v0.2 WebSocket + v0.3 BLE GATT）。
 """
 from __future__ import annotations
 
@@ -24,12 +26,16 @@ import json
 import socket
 import sys
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 
+from ble_codec import BLE_DEVICE_NAME_PREFIX, BLE_SERVICE_UUID
+from ble_receiver import BleControllerLoop
 from gesture.config import load_config
 from gesture.pipeline import GesturePipeline
 from gesture.recorder import SessionRecorder, new_session_dir
@@ -53,11 +59,17 @@ DEFAULT_CERT = BASE_DIR / "certs" / "cert.pem"
 DEFAULT_KEY = BASE_DIR / "certs" / "key.pem"
 DEFAULT_RECORD_DIR = BASE_DIR / "recordings"
 
-app = FastAPI(title="Fishing Controller PC Receiver", version="0.2.0")
-
-# 运行时信息：main() 启动时写入，/api/info 会用到
-_runtime: dict[str, object] = {"ssl": False, "port": 8443, "record_dir": None,
-                               "label_path": None, "ml_model_dir": None}
+# 运行时信息：main() 启动时写入，/api/info 与 lifespan 会用到
+_runtime: dict[str, object] = {
+    "ssl": False,
+    "port": 8443,
+    "record_dir": None,
+    "label_path": None,
+    "ml_model_dir": None,
+    "ble": False,
+    "ble_name": BLE_DEVICE_NAME_PREFIX,
+    "ble_address": None,
+}
 
 
 class Subscriber:
@@ -99,25 +111,48 @@ class Subscriber:
 
 
 class Hub:
-    """管理三类连接：手机（phones）、监视页（monitors）、游戏客户端（games）。"""
+    """管理三类连接：控制器（WS / BLE）、监视页（monitors）、游戏客户端（games）。"""
 
     def __init__(self) -> None:
-        self.phones: set[WebSocket] = set()
+        self.controllers: dict[object, dict[str, str | None]] = {}
         self.monitors: dict[WebSocket, Subscriber] = {}
         self.games: dict[WebSocket, Subscriber] = {}
-        self.device_by_ws: dict[WebSocket, str] = {}
+
+    def register_controller(
+        self, session_id: object, *, device: str | None = None, transport: str = "ws"
+    ) -> None:
+        self.controllers[session_id] = {"device": device, "transport": transport}
+        self.broadcast_status()
+
+    def update_controller_device(self, session_id: object, device: str) -> None:
+        info = self.controllers.get(session_id)
+        if info is not None:
+            info["device"] = device
+            self.broadcast_status()
+
+    def unregister_controller(self, session_id: object) -> None:
+        if self.controllers.pop(session_id, None) is not None:
+            self.broadcast_status()
 
     def status_message(self) -> dict:
-        device = None
-        if self.device_by_ws:
-            device = list(self.device_by_ws.values())[-1]
+        device: str | None = None
+        transport: str | None = None
+        if self.controllers:
+            latest = list(self.controllers.values())[-1]
+            transport = latest.get("transport")
+            # 取最近一个已上报设备名的控制器
+            for info in reversed(list(self.controllers.values())):
+                if info.get("device"):
+                    device = info["device"]
+                    break
         return {
             "v": PROTOCOL_VERSION,
             "type": "status",
             "controller": {
-                "connected": bool(self.phones),
+                "connected": bool(self.controllers),
                 "device": device,
-                "count": len(self.phones),
+                "count": len(self.controllers),
+                "transport": transport,
             },
         }
 
@@ -145,6 +180,176 @@ class Hub:
 
 
 hub = Hub()
+
+
+class ControllerSession:
+    """传输无关的控制器会话（Wi-Fi WebSocket 与蓝牙 BLE 共用）。
+
+    负责：姿态/动作管线、可选 ML 识别、可选 CSV 录制、状态注册与下行广播。
+    """
+
+    def __init__(
+        self,
+        session_id: object,
+        *,
+        transport: str,
+        send_direct: Callable[[dict[str, Any]], Awaitable[None]],
+        default_device: str | None = None,
+        hub_instance: Hub = hub,
+    ) -> None:
+        self.session_id = session_id
+        self.transport = transport
+        self._send_direct = send_direct
+        self._hub = hub_instance
+        self._closed = False
+
+        cfg = load_config()
+        self.pipeline = GesturePipeline(cfg, src="live")
+        if default_device:
+            self.pipeline.device = default_device
+
+        # ML 主识别（可选）：--ml-model 指定模型目录；加载失败自动回退纯规则识别
+        self.ml_recognizer = None
+        if _runtime.get("ml_model_dir"):
+            try:
+                from ml.recognize import MLRecognizer
+                self.ml_recognizer = MLRecognizer(str(_runtime["ml_model_dir"]))
+            except Exception as exc:  # noqa: BLE001
+                print(f"[ml] 加载 ML 模型失败，回退规则识别: {exc}", file=sys.stderr)
+
+        self.recorder: SessionRecorder | None = None
+        if _runtime["record_dir"] is not None:
+            session_index = _next_session_index()
+            self.recorder = SessionRecorder(Path(str(_runtime["record_dir"])), session_index, cfg)
+            if default_device:
+                self.recorder.set_hello(default_device, f"transport={transport}")
+
+        self._hub.register_controller(session_id, device=default_device, transport=transport)
+
+    async def feed_message(self, message: dict[str, Any]) -> bool:
+        """处理一条来自控制器的协议消息；返回 False 表示直发通道已不可用。"""
+        if self._closed:
+            return False
+
+        mtype = message.get("type")
+        if mtype == "ping":
+            try:
+                await self._send_direct(
+                    {"v": PROTOCOL_VERSION, "type": "pong", "t": message.get("t")}
+                )
+            except Exception:
+                return False
+            return True
+
+        if mtype not in FORWARDED_PHONE_TYPES:
+            return True
+
+        pc_t = time.perf_counter() * 1000
+        if mtype == "hello":
+            device = str(message.get("device") or "未知设备")[:64]
+            if self.transport == "ble" and "(BLE)" not in device:
+                device = f"{device} (BLE)"[:64]
+            self.pipeline.device = device
+            self.pipeline.reset()
+            if self.ml_recognizer is not None:
+                self.ml_recognizer.reset()
+            if self.recorder is not None:
+                self.recorder.set_hello(device, str(message.get("ua") or "")[:200])
+            self._hub.update_controller_device(self.session_id, device)
+
+        if mtype == "label":
+            # 打点标注：写入 labels.csv（仅录制模式），并广播给监视页做实时反馈
+            if _runtime.get("label_path") is not None:
+                gesture = str(message.get("gesture") or "")[:20]
+                with open(str(_runtime["label_path"]), "a", encoding="utf-8", newline="") as fh:
+                    fh.write(f"{pc_t:.3f},{gesture},\n")
+                self._hub.broadcast(
+                    {"v": 1, "type": "label", "name": gesture, "t": round(pc_t, 3), "src": "live"}
+                )
+
+        if self.recorder is not None and mtype in ("motion", "orient"):
+            self.recorder.write(pc_t, message)
+
+        # 原始消息照旧转发（监视页波形不受影响）
+        self._hub.broadcast(message)
+
+        # 姿态/动作管线（motion / orient / calib 都喂进去）
+        if mtype in ("motion", "orient", "calib"):
+            broadcast_msgs, direct_msgs, record_only = self.pipeline.feed(message, pc_t)
+            # ML 主识别：成功时用 ML 事件替换规则事件（pose 等其它消息照旧）；异常则回退规则
+            if self.ml_recognizer is not None and mtype == "motion":
+                try:
+                    ml_events = self.ml_recognizer.on_motion(
+                        message.get("acc"), message.get("rot"), pc_t
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[ml] 推理异常，本连接回退规则识别: {exc}", file=sys.stderr)
+                    self.ml_recognizer = None
+                else:
+                    broadcast_msgs = [m for m in broadcast_msgs if m.get("type") != "event"]
+                    record_only = [m for m in record_only if m.get("type") != "event"]
+                    for ev in ml_events:
+                        broadcast_msgs.append(
+                            self.pipeline.assemble_event(
+                                ev["name"], ev["t"], ev["confidence"], ev["detail"]
+                            )
+                        )
+            for msg in broadcast_msgs:
+                self._hub.broadcast(msg)
+            for msg in direct_msgs:
+                try:
+                    await self._send_direct(msg)
+                except Exception:
+                    return False
+            if self.recorder is not None:
+                for msg in broadcast_msgs + record_only:
+                    self.recorder.write(pc_t, msg)
+                for msg in direct_msgs:
+                    self.recorder.write(pc_t, msg)
+        return True
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self.recorder is not None:
+            self.recorder.close()
+        self._hub.unregister_controller(self.session_id)
+
+
+def _create_ble_session(
+    session_id: str,
+    default_device: str,
+    send_direct: Callable[[dict[str, Any]], Awaitable[None]],
+) -> ControllerSession:
+    return ControllerSession(
+        session_id,
+        transport="ble",
+        send_direct=send_direct,
+        default_device=default_device,
+    )
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    ble_task: asyncio.Task[None] | None = None
+    if _runtime.get("ble"):
+        ble_loop = BleControllerLoop(
+            _create_ble_session,
+            name_prefix=str(_runtime.get("ble_name") or BLE_DEVICE_NAME_PREFIX),
+            address=str(_runtime["ble_address"]) if _runtime.get("ble_address") else None,
+        )
+        ble_task = asyncio.create_task(ble_loop.run())
+    try:
+        yield
+    finally:
+        if ble_task is not None:
+            ble_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await ble_task
+
+
+app = FastAPI(title="Fishing Controller PC Receiver", version="0.3.0", lifespan=_lifespan)
 
 
 def _ip_sort_key(ip: str) -> tuple[int, str]:
@@ -222,6 +427,8 @@ async def api_info(request: Request) -> JSONResponse:
             "v": PROTOCOL_VERSION,
             "ssl": _runtime["ssl"],
             "port": port,
+            "ble": bool(_runtime.get("ble")),
+            "ble_service_uuid": BLE_SERVICE_UUID,
             "urls": {
                 "monitor": [host + "/" for host in hosts],
                 "phone": [host + "/phone" for host in hosts],
@@ -246,26 +453,12 @@ async def ws_endpoint(websocket: WebSocket) -> None:
 
 
 async def _handle_phone(websocket: WebSocket) -> None:
-    """手机（控制器）连接：接收原始数据 → 姿态/动作管线 → 广播，可选录制。"""
-    cfg = load_config()
-    pipeline = GesturePipeline(cfg, src="live")
-    recorder: SessionRecorder | None = None
-    session_index = _next_session_index()
+    """Wi-Fi 手机（控制器）连接：通过共享的 ControllerSession 接入管线与广播。"""
 
-    # ML 主识别（可选）：--ml-model 指定模型目录；加载失败自动回退纯规则识别
-    ml_recognizer = None
-    if _runtime.get("ml_model_dir"):
-        try:
-            from ml.recognize import MLRecognizer
-            ml_recognizer = MLRecognizer(str(_runtime["ml_model_dir"]))
-        except Exception as exc:  # noqa: BLE001
-            print(f"[ml] 加载 ML 模型失败，回退规则识别: {exc}", file=sys.stderr)
+    async def send_direct(msg: dict[str, Any]) -> None:
+        await websocket.send_text(json.dumps(msg, ensure_ascii=False, separators=(",", ":")))
 
-    if _runtime["record_dir"] is not None:
-        recorder = SessionRecorder(Path(str(_runtime["record_dir"])), session_index, cfg)
-
-    hub.phones.add(websocket)
-    hub.broadcast_status()
+    session = ControllerSession(websocket, transport="ws", send_direct=send_direct)
     try:
         while True:
             frame = await websocket.receive()
@@ -280,82 +473,12 @@ async def _handle_phone(websocket: WebSocket) -> None:
                 continue
             if not isinstance(message, dict):
                 continue
-
-            mtype = message.get("type")
-            if mtype == "ping":
-                try:
-                    await websocket.send_text(
-                        json.dumps({"v": PROTOCOL_VERSION, "type": "pong", "t": message.get("t")})
-                    )
-                except Exception:
-                    break
-                continue
-            if mtype not in FORWARDED_PHONE_TYPES:
-                continue
-            pc_t = time.perf_counter() * 1000
-            if mtype == "hello":
-                device = str(message.get("device") or "未知设备")[:64]
-                hub.device_by_ws[websocket] = device
-                pipeline.device = device
-                pipeline.reset()
-                if ml_recognizer is not None:
-                    ml_recognizer.reset()
-                if recorder is not None:
-                    recorder.set_hello(device, str(message.get("ua") or "")[:200])
-                hub.broadcast_status()
-
-            if mtype == "label":
-                # 打点标注：写入 labels.csv（仅录制模式），并广播给监视页做实时反馈
-                if _runtime.get("label_path") is not None:
-                    gesture = str(message.get("gesture") or "")[:20]
-                    with open(str(_runtime["label_path"]), "a", encoding="utf-8", newline="") as fh:
-                        fh.write(f"{pc_t:.3f},{gesture},\n")
-                    hub.broadcast({"v": 1, "type": "label", "name": gesture,
-                                   "t": round(pc_t, 3), "src": "live"})
-
-            if recorder is not None and mtype in ("motion", "orient"):
-                recorder.write(pc_t, message)
-
-            # 原始消息照旧转发（监视页波形不受影响）
-            hub.broadcast(message)
-
-            # 姿态/动作管线（motion / orient / calib 都喂进去）
-            if mtype in ("motion", "orient", "calib"):
-                broadcast_msgs, direct_msgs, record_only = pipeline.feed(message, pc_t)
-                # ML 主识别：成功时用 ML 事件替换规则事件（pose 等其它消息照旧）；异常则回退规则
-                if ml_recognizer is not None and mtype == "motion":
-                    try:
-                        ml_events = ml_recognizer.on_motion(message.get("acc"), message.get("rot"), pc_t)
-                    except Exception as exc:  # noqa: BLE001
-                        print(f"[ml] 推理异常，本连接回退规则识别: {exc}", file=sys.stderr)
-                        ml_recognizer = None
-                    else:
-                        broadcast_msgs = [m for m in broadcast_msgs if m.get("type") != "event"]
-                        record_only = [m for m in record_only if m.get("type") != "event"]
-                        for ev in ml_events:
-                            broadcast_msgs.append(pipeline.assemble_event(
-                                ev["name"], ev["t"], ev["confidence"], ev["detail"]))
-                for msg in broadcast_msgs:
-                    hub.broadcast(msg)
-                for msg in direct_msgs:
-                    try:
-                        await websocket.send_text(
-                            json.dumps(msg, ensure_ascii=False, separators=(",", ":")))
-                    except Exception:
-                        break
-                if recorder is not None:
-                    for msg in broadcast_msgs + record_only:
-                        recorder.write(pc_t, msg)
-                    for msg in direct_msgs:
-                        recorder.write(pc_t, msg)
+            if not await session.feed_message(message):
+                break
     except WebSocketDisconnect:
         pass
     finally:
-        hub.phones.discard(websocket)
-        hub.device_by_ws.pop(websocket, None)
-        if recorder is not None:
-            recorder.close()
-        hub.broadcast_status()
+        session.close()
 
 
 async def _handle_subscriber(websocket: WebSocket, subscribers: dict[WebSocket, Subscriber],
@@ -408,17 +531,29 @@ def _ensure_utf8_stdio() -> None:
             pass
 
 
-def _print_banner(use_ssl: bool, port: int, record_dir: Path | None,
-                  ml_model_dir: str | None = None) -> None:
+def _print_banner(
+    use_ssl: bool,
+    port: int,
+    record_dir: Path | None,
+    ml_model_dir: str | None = None,
+    ble_enabled: bool = False,
+    ble_name: str = BLE_DEVICE_NAME_PREFIX,
+    ble_address: str | None = None,
+) -> None:
     scheme = "https" if use_ssl else "http"
     print()
     print("=" * 68)
-    print(" 体感手柄 · PC 接收端已启动（协议 v0.2：pose / event）")
+    print(" 体感手柄 · PC 接收端已启动（协议 v0.2/v0.3：Wi-Fi WS + 蓝牙 BLE）")
     print("=" * 68)
     print(f" PC 监视页面:  {scheme}://localhost:{port}/")
     for ip in _lan_ips():
         print(f" 手机端页面:   {scheme}://{ip}:{port}/phone")
     print(" （若列了多个地址，手机用 Wi-Fi 网卡那个 192.168.x.x 的地址）")
+    if ble_enabled:
+        target = ble_address or f"名称前缀 '{ble_name}' / UUID {BLE_SERVICE_UUID}"
+        print(f" 蓝牙 BLE:     已启用（自动扫描 {target}）")
+    else:
+        print(" 蓝牙 BLE:     未启用（加 --ble 参数开启手机蓝牙直连）")
     if record_dir is not None:
         print(f" 录制目录:     {record_dir}")
     if ml_model_dir:
@@ -426,8 +561,8 @@ def _print_banner(use_ssl: bool, port: int, record_dir: Path | None,
     if not use_ssl:
         print()
         print(" ⚠ 当前未启用 HTTPS（未找到证书或指定了 --no-ssl）。")
-        print("   浏览器只在 HTTPS 或 localhost 下派发传感器事件，手机端必须使用 HTTPS！")
-        print("   证书生成步骤见 README.md（mkcert）。")
+        print("   浏览器只在 HTTPS 或 localhost 下派发传感器事件，手机网页端必须使用 HTTPS！")
+        print("   （Android App 蓝牙模式不依赖 HTTPS/Wi-Fi）")
     print("=" * 68)
     print()
 
@@ -444,6 +579,12 @@ def main() -> None:
     parser.add_argument("--record-dir", default=str(DEFAULT_RECORD_DIR), help="录制目录")
     parser.add_argument("--ml-model", default=None,
                         help="启用 ML 手势分类器：模型目录（如 ml/models，含 meta.json）；不传则只用规则状态机")
+    parser.add_argument("--ble", action="store_true",
+                        help="启用蓝牙 BLE 接收模式（自动扫描并连接 Android App 手柄）")
+    parser.add_argument("--ble-name", default=BLE_DEVICE_NAME_PREFIX,
+                        help=f"BLE 手柄名称前缀（默认 {BLE_DEVICE_NAME_PREFIX}）")
+    parser.add_argument("--ble-address", default=None,
+                        help="可选：指定 BLE 设备 MAC 地址（如 AA:BB:CC:DD:EE:FF）")
     args = parser.parse_args()
 
     cert, key = Path(args.cert), Path(args.key)
@@ -452,6 +593,9 @@ def main() -> None:
     _runtime["ssl"] = use_ssl
     _runtime["port"] = args.port
     _runtime["ml_model_dir"] = args.ml_model
+    _runtime["ble"] = args.ble
+    _runtime["ble_name"] = args.ble_name
+    _runtime["ble_address"] = args.ble_address
     record_dir = None
     if args.record:
         record_dir = new_session_dir(Path(args.record_dir))
@@ -460,7 +604,15 @@ def main() -> None:
         labels_path.write_text("pc_t_ms,gesture,note\n", encoding="utf-8")
         _runtime["label_path"] = str(labels_path)
 
-    _print_banner(use_ssl, args.port, record_dir, args.ml_model)
+    _print_banner(
+        use_ssl,
+        args.port,
+        record_dir,
+        args.ml_model,
+        ble_enabled=args.ble,
+        ble_name=args.ble_name,
+        ble_address=args.ble_address,
+    )
 
     uvicorn.run(
         app,

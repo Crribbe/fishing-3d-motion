@@ -12,12 +12,14 @@ PC 端 `server.py`、监视页、录制/ML 管线 **零改动** 即可识别这�
 
 | 功能 | 说明 |
 | --- | --- |
-| 连接 | 输入 `wss://<PC-IP>:8443/ws?role=phone`（或 `--no-ssl` 时的 `ws://...`），自动记住上次地址 |
-| 采集 | 加速度计（≈60Hz）→ `motion`；旋转矢量 → `orient`；线性加速度 → `motion.accg`；陀螺仪 → `motion.rot` |
+| 模式切换 | 顶部单选切换 **Wi-Fi (WebSocket)** 与 **蓝牙 (BLE 外设)**，自动记住上次选择 |
+| Wi-Fi 连接 | 输入 `wss://<PC-IP>:8443/ws?role=phone`（或 `--no-ssl` 时的 `ws://...`），自动记住上次地址 |
+| 蓝牙 BLE | 手机作为 BLE Peripheral（GATT Server）广播 `a7b50001-...`，免系统配对、免 Wi-Fi/证书；PC 端运行 `python server.py --ble` 自动连接 |
+| 采集 | 加速度计（≈60Hz）→ `motion`（BLE 为 20B 二进制帧）；旋转矢量 → `orient`（BLE 节流 15Hz）；陀螺仪 → `motion.rot` |
 | 心跳/统计 | 每秒 `ping`（测 RTT）+ 每秒 `stats`（采样率 / RTT / 已发数） |
 | 校准 | 「校准」按钮 → `calib request`（竖直握竿静止 3 秒），状态显示在顶部 |
 | 打点 | 抛竿 / 提竿 / 收线起 / 收线停 → `label`（PC 端 `--record` 录制时写入 `labels.csv`） |
-| 屏幕常亮 | 连接期间 `FLAG_KEEP_SCREEN_ON` |
+| 屏幕常亮 | 连接/广播期间 `FLAG_KEEP_SCREEN_ON` |
 
 ## 目录结构
 
@@ -33,7 +35,9 @@ controller/mobile/android/
     ├── proguard-rules.pro
     └── src/main/
         ├── AndroidManifest.xml
-        ├── java/com/tideharbor/controller/MainActivity.kt   # 全部逻辑（单文件，~350 行）
+        ├── java/com/tideharbor/controller/
+        │   ├── MainActivity.kt              # UI、传感器采集、Wi-Fi/BLE 双模切换与统计
+        │   └── BlePeripheralController.kt   # BLE GATT Server、广播、20B 帧编码与串行通知泵
         └── res/
             ├── layout/activity_main.xml        # 地址框 + 连接 + 读数 + 校准 + 4 个打点按钮
             ├── values/strings.xml, themes.xml
@@ -69,6 +73,22 @@ controller/mobile/android/
   （`network_security_config` 允许明文流量，仅用于局域网联调。）
 
 ### 4. 联调步骤
+
+#### 方式 A：蓝牙 BLE 模式（免配对、免 Wi-Fi / 证书，推荐）
+
+1. 确认 Windows 电脑与手机蓝牙均已打开（无需在系统里提前配对）。
+2. PC 端安装 `bleak` 并带 `--ble` 启动接收服务：
+
+   ```bash
+   cd controller/pc-receiver-demo
+   pip install -r requirements.txt
+   python server.py --ble
+   ```
+
+3. 手机 App 顶部切到 **「蓝牙 (BLE)」** → 点 **「开启 BLE 广播」**（Android 12+ 首次会申请蓝牙广播/连接权限，点允许）。
+4. PC 终端打印 `[ble] 已连接 ...` 后，App 状态自动变为「BLE 已连接 · 采集中」，PC 监视页（`https://localhost:8443/`）和游戏（`http://localhost:8080/?controller=1`）即可直接收到姿态与动作事件。
+
+#### 方式 B：Wi-Fi WebSocket 模式
 
 1. PC 端启动服务：
 

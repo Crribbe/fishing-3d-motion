@@ -82,6 +82,17 @@ java -jar target\tide-harbor-0.1.0.jar
 - 或手机网页 `https://<PC-IP>:8443/phone`（注意：Chrome 网页版的陀螺仪通道与原生 App 不同，规则阈值按原生陀螺仪调的，
   演示请优先用 App）。
 
+**可选：蓝牙（BLE）模式**（不用 Wi-Fi/IP，阶段五已实现手机侧）：
+
+```bat
+cd controller\pc-receiver-demo
+.venv\Scripts\python server.py --ml-model ml/models_app_cnn --ble
+```
+
+PC 会自动扫描并连接广播名为 `TideHarbor` 的手机；手机 App 选「BLE 蓝牙」模式点连接即可。游戏端无需改动——
+手机 → PC 的链路换成 BLE 后，PC 仍通过原来的 `wss://...:8443/ws` 把 `status/pose/event` 转发给游戏。
+需要 PC 有可用蓝牙适配器（本机开发环境没有，真机 BLE 联调待完成，详见 [protocol.md §9](protocol.md)）。
+
 ### 4.3 演示流程
 
 1. 登录 → 大厅点「进入第一视角」进入钓点；

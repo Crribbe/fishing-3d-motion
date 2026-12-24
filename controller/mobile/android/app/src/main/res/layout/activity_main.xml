@@ -10,7 +10,31 @@
         android:orientation="vertical"
         android:padding="16dp">
 
-        <!-- PC 端地址：与网页版相同，wss://<PC-IP>:8443/ws?role=phone -->
+        <!-- 传输模式切换：Wi-Fi WebSocket / 蓝牙 BLE 外设 -->
+        <RadioGroup
+            android:id="@+id/rgMode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:orientation="horizontal">
+
+            <RadioButton
+                android:id="@+id/rbWifi"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:checked="true"
+                android:text="Wi-Fi (WebSocket)" />
+
+            <RadioButton
+                android:id="@+id/rbBle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="蓝牙 (BLE)" />
+        </RadioGroup>
+
+        <!-- Wi-Fi 模式：PC 端地址，与网页版相同 wss://<PC-IP>:8443/ws?role=phone -->
         <EditText
             android:id="@+id/etUrl"
             android:layout_width="match_parent"
@@ -19,6 +43,16 @@
             android:importantForAutofill="no"
             android:inputType="textUri"
             android:singleLine="true" />
+
+        <!-- BLE 模式提示：免配对、免 Wi-Fi / 证书 -->
+        <TextView
+            android:id="@+id/tvBleHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:paddingBottom="6dp"
+            android:text="BLE 外设模式：免系统配对、免 Wi-Fi。PC 端运行 python server.py --ble 后将自动发现并连接本机。"
+            android:textSize="12sp"
+            android:visibility="gone" />
 
         <Button
             android:id="@+id/btnConnect"
@@ -95,7 +129,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="12dp"
-            android:text="协议与网页版一致（v0.2 / ws?role=phone）：hello · motion · orient · stats · ping · calib · label。打点按钮仅在 PC 端 --record 录制时写入 labels.csv。"
+            android:text="支持 Wi-Fi（协议 v0.2）与蓝牙 BLE（协议 v0.3，20B 二进制 IMU 帧 + NDJSON 控制通道）。打点按钮仅在 PC 端 --record 录制时写入 labels.csv。"
             android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

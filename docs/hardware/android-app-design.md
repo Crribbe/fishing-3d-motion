@@ -1,15 +1,15 @@
 # Android 原生体感手柄 App 设计（阶段三）
 
 > 负责人：xyh ｜ 模块：`controller/mobile/android/`
-> 状态：v0.1 骨架已实现（单 Activity，与网页版协议等价）
+> 状态：v0.2 已实现（Wi-Fi WebSocket + 蓝牙 BLE 双模；BLE 协议见 [protocol.md](./protocol.md) §9）
 > 关联文档：[protocol.md](./protocol.md) · [hardware-link-design.md](./hardware-link-design.md) · [App README](../../controller/mobile/android/README.md)
 
 ## 1. 目标
 
 把阶段一验证过的 **手机（HTTPS 网页）→ Wi-Fi WebSocket → PC** 链路，升级为 **Android 原生 App**：
 
-- 摆脱浏览器限制：iOS/Android 浏览器对传感器权限、采样频率、后台运行的限制各不相同；
-- 为后续 **蓝牙（BLE）** 和 **ESP32/Arduino** 预留同构的传输层；
+- 摆脱浏览器限制：传感器权限、采样频率、后台运行在各浏览器上限制各不相同；
+- **蓝牙（BLE）**：App 作为 BLE 外设（GATT Server）直连 PC，免 Wi-Fi / 证书 / 系统配对；
 - 最终形态是给「潮汐渔港」3D 游戏的体感控制器。
 
 **架构决策：App 是「哑终端」。** 所有姿态解算、手势识别（规则 + ML）、参数配置都留在 PC 端。
@@ -17,7 +17,7 @@
 
 1. 已有 PC 端完整管线（`gesture/` 规则 + `ml/` 训练/推理）可以直接复用，App 零改动即可接入；
 2. 算法迭代只需改 PC 端，不用重新打包安装 App；
-3. 协议（`docs/hardware/protocol.md` v0.2）不变，网页版 / Android / 后续 iPhone / ESP32 是同一个服务端的多种客户端。
+3. 协议（`docs/hardware/protocol.md`）不变，网页版 / Android App 是同一个服务端的多种客户端（BLE 同样解码为相同消息结构）。
 
 ## 2. 架构
 
@@ -105,6 +105,5 @@ onClosed / onFailure ───────►  cleanup()：停定时器、注销
 ## 6. 后续计划
 
 1. **Foreground Service**：切后台/锁屏也能采集（需要 `FOREGROUND_SERVICE` + 通知渠道），为真实游戏场景做准备；
-2. **BLE 传输层**：同一套 JSON，换成 `BluetoothGatt` 特征值读写（阶段五与 ESP32/Arduino 共用）；
-3. **校准/打点 UI 优化**：大按钮、震动反馈（`Vibrator`）、事件日志列表；
-4. **iPhone 原生 App**（Swift，CoreMotion + `URLSessionWebSocketTask`）：协议完全一致，等 Android 跑通后做。
+2. **BLE 传输层**（✅ 已实现，2026-12-24）：`BlePeripheralController.kt`（GATT Server，20B 二进制 IMU 帧 + NDJSON 控制通道）+ PC `ble_receiver.py`（bleak）；协议见 [protocol.md](./protocol.md) §9；
+3. **校准/打点 UI 优化**：大按钮、震动反馈（`Vibrator`）、事件日志列表。

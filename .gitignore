@@ -71,20 +71,6 @@ out/
 .gradle/
 .mvn/timing.properties
 
-# ---------- ESP32 / Arduino / PlatformIO（xyh） ----------
-.pio/
-.pioenvs/
-.piolibdeps/
-.vscode/.browse.c_cpp.db*
-*.elf
-*.bin
-*.hex
-*.map
-# 发布版固件例外：放到 controller/<平台>/release/ 目录即可正常提交（见 GIT_WORKFLOW_AI.md §六）
-!controller/**/release/**/*.bin
-!controller/**/release/**/*.hex
-!controller/**/release/**/*.elf
-
 # ---------- Python（外设 Demo / 脚本工具） ----------
 __pycache__/
 *.py[cod]

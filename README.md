@@ -4,11 +4,11 @@
 
 ## 项目简介
 
-本项目是一个支持体感外设与键盘的 3D 钓鱼模拟游戏：玩家通过手机 / ESP32 / Arduino 体感手柄（Wi-Fi / 蓝牙连接电脑）或键盘完成抛竿、提竿、溜鱼、收线等动作，并接入 Java 后端实现登录、注册、积分与联机功能。
+本项目是一个支持体感外设与键盘的 3D 钓鱼模拟游戏：玩家通过手机体感手柄（Wi-Fi / 蓝牙连接电脑）或键盘完成抛竿、提竿、溜鱼、收线等动作，并接入 Java 后端实现登录、注册、积分与联机功能。
 
 核心组成：
 
-- **体感外设手柄**：手机 / ESP32 / Arduino + Wi-Fi / 蓝牙，空间姿态数据采集与动作运算
+- **体感外设手柄**：手机（Android 原生 App / 网页）+ Wi-Fi / 蓝牙，空间姿态数据采集与动作运算
 - **3D 游戏客户端**：钓鱼玩法与场景，兼容键盘操作
 - **用户端后端**：Java + Netty，登录、注册、积分、联机通信
 - **游戏管理端**：Java Web 运营后台
@@ -54,9 +54,7 @@ fishing-3d-motion/
 │   ├── design/           # [pbl] 概要设计、详细设计文档
 │   ├── testing/          # [pbl] 测试报告、测试用例
 │   └── operations/       # [pbl] 发行推广方案、预算、运营支出与利润测算
-├── controller/           # [xyh] 外设相关代码（ESP32 / Arduino / 手机端 / PC 接收 Demo）
-│   ├── esp32/
-│   ├── arduino/
+├── controller/           # [xyh] 外设相关代码（手机端 / PC 接收 Demo）
 │   ├── mobile/
 │   └── pc-receiver-demo/
 ├── client/               # [wjj] 3D 钓鱼游戏客户端（体感外设 + 键盘）
@@ -78,8 +76,8 @@ fishing-3d-motion/
 
 1. **`main`**：稳定发布 / 演示分支，受分支保护，**禁止直接推送**，仅接受来自 `develop` 或紧急 `hotfix/*` 的合并，并在里程碑打标签。
 2. **`develop`**：开发集成分支（默认分支），所有任务分支通过 PR 合入。
-3. **任务分支**：从最新 `develop` 切出，命名为 `<type>/<owner>/<module>-<short-description>`，例如 `exp/xyh/esp32-ble-imu-demo`。
-4. **提交信息**：遵循 Conventional Commits，如 `feat(controller): 实现 ESP32 蓝牙传输 IMU 数据 Demo`。
+3. **任务分支**：从最新 `develop` 切出，命名为 `<type>/<owner>/<module>-<short-description>`，例如 `exp/xyh/phone-ble-imu-demo`。
+4. **提交信息**：遵循 Conventional Commits，如 `feat(controller): 实现手机蓝牙传输 IMU 数据 Demo`。
 5. **PR**：目标分支选 `develop`，由 `xyh` 审核后使用 **Squash and merge** 合并；PR 模板会自动出现。
 6. **只改自己负责的目录**，跨目录修改需提前说明。
 7. **禁止提交敏感信息**（Wi-Fi 密码、数据库密码、Token、`.env` 等）和编译产物（`target/`、`.pio/`、`build/` 等）。
