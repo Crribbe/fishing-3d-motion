@@ -39,6 +39,18 @@ public class FishingProperties {
     private double castMinDistanceMeters = 5.0;
     private double castMaxDistanceMeters = 18.0;
 
+    // --- V0.4 PK arena ---------------------------------------------------
+
+    /** Length of the scored window of a PK match. */
+    private long pkDurationMs = 30000;
+
+    /** Short "3, 2, 1" countdown before the scored window opens. */
+    private long pkCountdownMs = 3000;
+
+    /** PK uses a faster bite so a 30 second match still produces fish. */
+    private long pkBiteMinMs = 450;
+    private long pkBiteMaxMs = 1100;
+
     public long getTickMs() {
         return tickMs;
     }
@@ -181,5 +193,37 @@ public class FishingProperties {
 
     public void setCastMaxDistanceMeters(double castMaxDistanceMeters) {
         this.castMaxDistanceMeters = castMaxDistanceMeters;
+    }
+
+    public long getPkDurationMs() {
+        return pkDurationMs;
+    }
+
+    public void setPkDurationMs(long pkDurationMs) {
+        this.pkDurationMs = pkDurationMs;
+    }
+
+    public long getPkCountdownMs() {
+        return pkCountdownMs;
+    }
+
+    public void setPkCountdownMs(long pkCountdownMs) {
+        this.pkCountdownMs = pkCountdownMs;
+    }
+
+    public long getPkBiteMinMs() {
+        return pkBiteMinMs;
+    }
+
+    public void setPkBiteMinMs(long pkBiteMinMs) {
+        this.pkBiteMinMs = pkBiteMinMs;
+    }
+
+    public long getPkBiteMaxMs() {
+        return pkBiteMaxMs;
+    }
+
+    public void setPkBiteMaxMs(long pkBiteMaxMs) {
+        this.pkBiteMaxMs = pkBiteMaxMs;
     }
 }

@@ -172,6 +172,58 @@ const FIRST_PERSON_LAYOUTS: Record<string, FirstPersonLayout> = {
   abyss_bay: { eyeY: 2.28, eyeZ: -1.32, pitch: -0.22 },
 };
 
+/** Eye height above the walkable ground; the fixed layouts used the same offset. */
+const EYE_HEIGHT = 1.7;
+const PLAYER_RADIUS = 0.35;
+const WALK_SPEED = 2.7;
+const RUN_SPEED = 4.5;
+
+interface WalkBlocker {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+interface WalkArea {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  groundY: number;
+  blockers: WalkBlocker[];
+}
+
+/**
+ * Where the angler may stand. The areas follow the procedural geometry: the pier
+ * deck (18.2 x 6.7 at y=0.55), the coral beach strip and the deep-bay rock shelf.
+ * Water is simply "outside the rectangle", so the player stops at the edge.
+ */
+const WALK_AREAS: Record<string, WalkArea> = {
+  dawn_pier: {
+    minX: -8.5, maxX: 8.5, minZ: -2.45, maxZ: 3.75, groundY: 0.55,
+    blockers: [
+      { minX: -9.2, maxX: -7.8, minZ: -2.7, maxZ: -1.1 },
+      { minX: 6.6, maxX: 7.6, minZ: 1.7, maxZ: 2.7 },
+      { minX: 9.2, maxX: 12.2, minZ: -4.9, maxZ: -1.9 },
+    ],
+  },
+  coral_bay: {
+    minX: -9.0, maxX: 9.0, minZ: -1.55, maxZ: 3.45, groundY: 0.30,
+    blockers: [
+      { minX: -10.3, maxX: -8.6, minZ: 1.7, maxZ: 3.2 },
+      { minX: 8.1, maxX: 9.7, minZ: 1.3, maxZ: 2.9 },
+    ],
+  },
+  abyss_bay: {
+    minX: -5.2, maxX: 5.2, minZ: -1.5, maxZ: 3.6, groundY: 0.58,
+    blockers: [
+      { minX: -5.6, maxX: -4.2, minZ: 3.0, maxZ: 4.4 },
+      { minX: 4.0, maxX: 5.6, minZ: 3.0, maxZ: 4.4 },
+    ],
+  },
+};
+
 const LOOKS: Record<string, Look> = {
   dawn_pier: {
     skyTop: '#2b74b4',
@@ -283,6 +335,15 @@ export class HarborScene {
   private lastFrame = 0;
   private yaw = 0;
   private pitch = 0;
+
+  // --- V0.4 shore movement -------------------------------------------------
+  private playerX = 0;
+  private playerZ = 0;
+  private walkArea: WalkArea | null = null;
+  private moveForward = 0;
+  private moveStrafe = 0;
+  private runHeld = false;
+  private playerMoving = false;
 
   private rodRig!: THREE.Group;
   private rodTip!: THREE.Object3D;
@@ -421,7 +482,14 @@ export class HarborScene {
     this.yaw = 0;
     this.pitch = layout.pitch;
     this.camera.fov = 55;
-    this.camera.position.set(0, layout.eyeY, layout.eyeZ);
+    this.walkArea = WALK_AREAS[spotId] ?? null;
+    this.playerX = 0;
+    this.playerZ = layout.eyeZ;
+    this.moveForward = 0;
+    this.moveStrafe = 0;
+    this.runHeld = false;
+    this.playerMoving = false;
+    this.applyPlayerCamera();
     this.applyCameraRotation();
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
@@ -442,6 +510,88 @@ export class HarborScene {
     }
   }
 
+  // -------------------------------------------------------------------
+  // V0.4: the angler walks along the shore and picks a casting spot
+  // -------------------------------------------------------------------
+
+  /** WASD/方向键 input, normalised in updatePlayer(); ignored while charging. */
+  setMoveInput(forward: number, strafe: number, running: boolean): void {
+    this.moveForward = clamp(forward, -1, 1);
+    this.moveStrafe = clamp(strafe, -1, 1);
+    this.runHeld = running;
+  }
+
+  getPlayerState(): { x: number; z: number; groundY: number; moving: boolean; walkable: boolean } {
+    const groundY = this.walkArea?.groundY ?? 0;
+    return {
+      x: this.playerX,
+      z: this.playerZ,
+      groundY,
+      moving: this.playerMoving,
+      walkable: Boolean(this.walkArea),
+    };
+  }
+
+  private applyPlayerCamera(): void {
+    const groundY = this.walkArea?.groundY ?? 0;
+    this.camera.position.set(this.playerX, groundY + EYE_HEIGHT, this.playerZ);
+  }
+
+  private updatePlayer(delta: number): void {
+    if (this.mode !== 'spot' || !this.walkArea) {
+      this.playerMoving = false;
+      return;
+    }
+    // Charging the rod plants the feet: the swing is a stance, not a walk.
+    const forward = this.charging ? 0 : this.moveForward;
+    const strafe = this.charging ? 0 : this.moveStrafe;
+    const length = Math.hypot(forward, strafe);
+    if (length < 0.01) {
+      this.playerMoving = false;
+      this.applyPlayerCamera();
+      return;
+    }
+    const speed = (this.runHeld ? RUN_SPEED : WALK_SPEED) * Math.min(1, length);
+    const normForward = forward / Math.max(length, 1);
+    const normStrafe = strafe / Math.max(length, 1);
+    const sin = Math.sin(this.yaw);
+    const cos = Math.cos(this.yaw);
+    const step = speed * delta;
+    const dx = (-sin * normForward + cos * normStrafe) * step;
+    const dz = (-cos * normForward - sin * normStrafe) * step;
+
+    const area = this.walkArea;
+    const radius = PLAYER_RADIUS;
+    let nextX = clamp(this.playerX + dx, area.minX + radius, area.maxX - radius);
+    let nextZ = clamp(this.playerZ + dz, area.minZ + radius, area.maxZ - radius);
+
+    // Slide around crates, palms and lamp posts instead of stopping dead.
+    for (const blocker of area.blockers) {
+      if (nextX > blocker.minX - radius && nextX < blocker.maxX + radius
+        && nextZ > blocker.minZ - radius && nextZ < blocker.maxZ + radius) {
+        const pushLeft = nextX - (blocker.minX - radius);
+        const pushRight = (blocker.maxX + radius) - nextX;
+        const pushBack = nextZ - (blocker.minZ - radius);
+        const pushFront = (blocker.maxZ + radius) - nextZ;
+        const smallest = Math.min(pushLeft, pushRight, pushBack, pushFront);
+        if (smallest === pushLeft) {
+          nextX = blocker.minX - radius;
+        } else if (smallest === pushRight) {
+          nextX = blocker.maxX + radius;
+        } else if (smallest === pushBack) {
+          nextZ = blocker.minZ - radius;
+        } else {
+          nextZ = blocker.maxZ + radius;
+        }
+      }
+    }
+
+    this.playerMoving = Math.abs(nextX - this.playerX) + Math.abs(nextZ - this.playerZ) > 0.0001;
+    this.playerX = nextX;
+    this.playerZ = nextZ;
+    this.applyPlayerCamera();
+  }
+
   getViewAngles(): { yaw: number; pitch: number } {
     return { yaw: this.yaw, pitch: this.pitch };
   }
@@ -454,6 +604,13 @@ export class HarborScene {
       charging: this.charging,
       chargePower: this.chargePower,
       reeling: this.reeling,
+      player: {
+        x: this.playerX,
+        z: this.playerZ,
+        groundY: this.walkArea?.groundY ?? 0,
+        moving: this.playerMoving,
+        walkable: Boolean(this.walkArea),
+      },
       fish: fish ? {
         fishId: fish.fish.fishId,
         rarity: fish.fish.rarity,
@@ -1858,6 +2015,7 @@ export class HarborScene {
     this.updateJumpers(this.elapsed);
 
     if (this.mode === 'spot') {
+      this.updatePlayer(delta);
       this.updateCameraShake(delta);
       this.applyCameraRotation();
       this.camera.updateMatrixWorld();

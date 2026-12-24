@@ -1,7 +1,7 @@
 # 潮汐渔港 · Tide Harbor
 
-> **V0.3 上钩演出版** — 把鼠标变成鱼竿，抓准回收窗口甩得更远；鱼会跃出水面、拉扯鱼线，并把镜头拽得发抖。
-> 单人第一人称 3D 休闲钓鱼；其他渔夫的进度通过**异步渔夫名录**查看，**没有房间、实时在线、聊天或共享鱼潮**。
+> **V0.4 行走与 PK 版** — 沿着栈桥/沙滩自己挑位置下竿；大厅开房，用房间码组 1v1 或 2v2，30 秒内比谁钓到的鱼更值钱。
+> 垂钓本身仍是单人实时通道；PK 是显式开房后的限时对局，战绩写入数据库。其他渔夫的进度通过**异步渔夫名录**查看，没有聊天或共享鱼潮。
 
 ![第一人称垂钓：挥竿入水后的抛投画面](docs/screenshots/casting.png)
 
@@ -26,6 +26,17 @@
 | 自定义鱼模型 | `assets/models/manifest.json` 新增 `slot: "fish"`：按 `id`(=fishId) 指定 GLB，可带 `scale`/`position`/`rotationY`；有则替换、加载失败回退程序化鱼。`id: "*"` 作为兜底模型。 |
 | 桌面窗口 | EXE 不再打开浏览器：双击后在**没有地址栏/标签页**的独立窗口中直接进入游戏，关闭窗口即停止后台服务。 |
 | 其他 | 认证、金币、购买/装备、游戏用时、渔获结算、移动端大厅布局、暗色玻璃 HUD 保留并围绕第一人称重做。 |
+
+### V0.4 追加
+
+| 方向 | V0.4 的做法 |
+| --- | --- |
+| 岸上移动 | 进入钓点后可用 **WASD / 方向键**沿栈桥、沙滩、礁石平台走动（**Shift 跑**），走到水边会自动停住；移动时相机位置随之改变，抛投方向与落点由**当前站位 + 朝向**决定。蓄力时双脚站定，已抛出的浮漂不受走动影响。移动完全在浏览器端完成，服务端不存坐标。 |
+| 可走区域 | 三个钓点各有可行走矩形与障碍（木箱、椰子树、灯柱、礁石），采用圆形玩家半径 0.35 m 的滑动碰撞：贴边会沿边缘滑走，不会卡死也不会掉进水里。 |
+| PK 通道 | 大厅顶部「PK ARENA · 30 秒」卡片：选 **1v1 / 2v2** → 创建房间得到 6 位房间码 → 对手输入房间码加入 → 房主点「开始比赛」。空位**自动用机器人补齐**，所以 2v2 一个人也能开；1v1 未凑齐第二人时同样可用机器人。 |
+| 对局规则 | 3 秒倒计时后开赛，**30 秒**内钓到的鱼按金币价值计入个人与队伍总分；比分相同先比**最大单条价值**，再相同判平。比赛期间**咬钩更快**（450–1100 ms），普通垂钓不变。 |
+| 战绩 | 每场结束立即写入 `pk_match` / `pk_participant`；结算弹窗列出双方每人渔获数量与金币，回到大厅后卡片下方显示最近 5 场比分。接口：`GET /api/pk/history`、`GET /api/pk/stats`（见 `docs/PROTOCOL.md` §2.6–2.7）。 |
+| 断线与重连 | PK 中断线只标记离线并停止计分，比赛照常结算；重连后会收到当前对局状态继续同步。房主在等待阶段离开会解散房间。 |
 
 > 关于“异步”的边界：名录是一次性拉取的**账号档案快照**，不是实时在线状态，也不推送。别人钓到鱼、下线、换装备不会实时通知你；每次打开名录（或进入钓点、渔获结算、购买/换装、重新登录后）会重新拉取。一个账号同一时间只允许一个 WebSocket 连接。
 
@@ -164,6 +175,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\packaging\windows\build-ex
 | 释放鼠标 / 继续 | 浏览器原生 `Esc` 会释放鼠标并显示「点击画面继续垂钓」覆盖层；点击画面任意处或按钮即可重新锁定。锁定后可直接移动鼠标环顾，不需要按着任何键 |
 | 兼容模式（自动） | 如果浏览器/网页嵌入环境拒绝 Pointer Lock，进入钓点时会自动切换到兼容模式并弹出提示，HUD 右下角显示「兼容模式」：光标可见，在水面移动鼠标即可环顾，**在水面按住左键拖动**蓄力、松开左键抛投；顶栏按钮直接可点，弹窗关闭后不需要重新锁定鼠标 |
 | 环顾 | **鼠标移动** → 第一人称视角旋转（左右最大约 ±60°，俯仰约 −37°…+13°，避免转过头） |
+| 走动 | **WASD / 方向键** 沿栈桥、沙滩、礁石平台移动，**Shift** 跑（约 2.7 / 4.5 m/s）；走到水边或障碍会被挡住，贴边会顺着滑走。蓄力时站定，已抛出的浮漂不受影响 |
+| PK 对局 | 大厅顶部 PK 卡片：选 1v1 / 2v2 →「创建房间」得到 6 位房间码 → 对手填码加入 → 房主「开始比赛」。开赛自动进入你最熟练的钓点，顶部横幅显示双方总分与倒计时；30 秒结束弹出结算 |
 | 甩竿蓄力 | 空闲且冷却结束时，**按住鼠标左键并移动鼠标**；累计位移（px）映射到 0–100%，`320 px` 为满幅。**幅度到 100% 后自动回摆一次**（约 1.6 秒），HUD 标出「甩出中 / 回收中」，顶部 90%–100% 是绿色**最佳释放窗口** |
 | 甩竿时环顾 | 甩竿过程中视野仍跟随鼠标，但灵敏度只有平时的 **55%**（`SWING_LOOK_SENSITIVITY_RATIO`）：可以顺手把落点方向转到想抛的方向，落点环随之移动 |
 | 松手时机 | **松手瞬间的力度**决定抛投距离：在顶部绿区松手 ≈ 满幅 1000‰；回收中松手更近；回落到 12% 以下仍未松手 → 本次甩竿**作废**并提示「错过了最佳时机」，需松开左键重来（不计冷却、不消耗抛投） |
@@ -290,7 +303,7 @@ release/                            Windows EXE、运行时与 ZIP（构建产�
 
 ## 5. 测试与验收
 
-### 5.1 后端自动化（23 个测试全通过）
+### 5.1 后端自动化（29 个测试全通过）
 
 ```powershell
 mvn -B -ntp test
@@ -300,11 +313,13 @@ mvn -B -ntp test
 - `FishGeneratorTest`（5）：权重区间、幸运/场所/远投加成提高高稀有度相对权重（全幅 > 场所加成 > 中性且 >1.75 倍）。
 - `FightTest`（7）：收线/泄力/断线/超时/提竿窗口/初始装备持续按住必断线。
 - `GameRepositoryIntegrationTest`（6）：金币扣款/装备/渔获事务、用时检查点、名录的等级/图鉴/解锁/装备/limit 等。
+- `PkRoomTest`（4）：机器人补位、队伍拆分、总分胜负、平分时比最大单条、完全相同判平。
+- `PkServiceIntegrationTest`（2）：房间码建房/加入/满员拒绝 → 开局 → 计分 → 结算写库 → `history`/`stats` 一致；单人开 2v2 时自动补 3 个机器人。
 - `GameEndToEndTest`（1）：真实 Spring Boot 随机端口 + 真实 WebSocket 客户端 + 真实 MySQL 测试库的 V0.2 单人全流程：
   - 注册/登录校验、名录未认证 401；`JOIN_ROOM`/`CHAT` 已返回 `UNKNOWN_MESSAGE`；`AUTH_OK` 不含 rooms/leaderboard/onlineCount。
   - 钓点/锁定/非法力度/低于 12% 的 `CAST_TOO_SOFT`；全幅甩竿 → CASTING 带 power/distance/bonus → BITE → STRIKE → FIGHT_START → REEL_START → FIGHT_TICK → CAUGHT（+0.80 加成）；DB 校验金币/渔获/鱼种。
   - 第二个账号 Bob 收不到 Alice 的渔获/房间广播；Alice 购买并装备 `rod_carbon` 后名录立即反映装备；Bob 断线后其档案仍可查；Alice 用时检查点与断线封存、重新登录后金币/装备/渔获/用时一致。
-- 上一次运行结果：`Tests run: 23, Failures: 0, Errors: 0, Skipped: 0`。
+- 上一次运行结果：`Tests run: 29, Failures: 0, Errors: 0, Skipped: 0`。
 
 ### 5.2 浏览器端到端验收（已通过）
 
@@ -326,9 +341,11 @@ pnpm smoke
 5. 顶栏打开渔具工坊 → 切到鱼饵 → 花 90 金币买鲜虾秘饵并装备 → 关闭弹窗回到覆盖层；打开渔夫名录 → Bob（离线）与 Alice 的用时、渔获、图鉴、最大鱼、当前装备（Alice 已装备鲜虾秘饵）都正确显示；截图。
 6. 退出再登录：金币、累计渔获、游戏用时（不回退）、已装备鱼饵和 Bob 的离线档案均保留；用 390×844 手机视口登录，验证大厅无横向溢出、仍显示其他渔夫进度。
 7. **兼容模式**：在独立浏览器上下文中模拟浏览器拒绝 `requestPointerLock()` → 点击「进入第一视角」后自动进入兼容模式（HUD 直接可见、无阻挡覆盖层、右下显示「兼容模式」并有 toast 说明）→ 在水面普通移动鼠标即可改变 yaw/pitch → 在水面按住左键拖动蓄力并松开 → 服务端收到 CAST；验证即使 Pointer Lock 不可用也能正常开始游戏。
+8. **V0.4 岸上移动**：`getSceneState().player` 给出当前站位；按 `W` 后 z 变小（走向水边），按 `D` 后 x 变大（沿栈桥横移），持续按 D 会停在水边（x ≤ 8.16），继续按 W 会被水域边界夹住（z ≥ −2.46）；走到新位置后再甩竿仍能正常钓到鱼。
+9. **V0.4 PK**：大厅「创建房间」（2v2，单人 + 3 机器人）→ 6 位房间码 → 点「开始比赛」→ 顶部横幅显示 A/B 队 → 自动进入钓点 → 30 秒后弹出 `PK RESULT` 结算（含机器人行与金币）→ 关闭后大厅显示该场比分。
 
-本次通过结果：Alice 钓到 2 条，购买鲜虾秘饵前后金币 300→210，中等/满幅数据 476‰→1000‰、11.19→18.00 m；Bob 离线档案可见；Pointer Lock 被拒绝时的兼容模式也通过。
-截图位于 `docs/screenshots/`（由 smoke 自动重写）：`auth.png`、`lobby.png`、`first-person-entry.png`、`first-person.png`、`look-around.png`、`charging.png`、`charging-recoil.png`、`casting.png`、`fish-hooked.png`、`fight.png`、`full-swing-fight.png`、`catch-cinematic.png`、`catch.png`、`shop.png`、`anglers.png`、`lobby-return.png`、`mobile-auth.png`、`mobile-lobby.png`、`compat-mode.png`。其中 `first-person-entry.png` 是按 `Esc` 释放鼠标后的「继续垂钓」覆盖层，`charging-recoil.png` 是满幅后回摆、顶部绿区窗口，`fish-hooked.png` 是鱼跃出水面的拉锯画面，`catch-cinematic.png` 是 HUD 让位后的举鱼展示。
+本次通过结果：Alice 钓到 3 条（含走到新位置后的一竿），购买鲜虾秘饵前后金币 300→210，中等/满幅数据 476‰→1000‰、11.19→18.00 m；Bob 离线档案可见；Pointer Lock 被拒绝时的兼容模式也通过。
+截图位于 `docs/screenshots/`（由 smoke 自动重写）：`auth.png`、`lobby.png`、`first-person-entry.png`、`first-person.png`、`look-around.png`、`charging.png`、`charging-recoil.png`、`casting.png`、`fish-hooked.png`、`fight.png`、`full-swing-fight.png`、`catch-cinematic.png`、`catch.png`、`shop.png`、`anglers.png`、`lobby-return.png`、`mobile-auth.png`、`mobile-lobby.png`、`compat-mode.png`、`walking.png`、`pk-room.png`、`pk-match.png`、`pk-result.png`、`pk-history.png`。其中 `first-person-entry.png` 是按 `Esc` 释放鼠标后的「继续垂钓」覆盖层，`charging-recoil.png` 是满幅后回摆、顶部绿区窗口，`fish-hooked.png` 是鱼跃出水面的拉锯画面，`catch-cinematic.png` 是 HUD 让位后的举鱼展示。
 
 > smoke 会在开发库留下两个测试账号和截图。要恢复干净演示环境：停止服务 → 用 `scripts/clean-dev-data.sql` 清理 → 再启动；或者直接保留它们作为“其他渔夫”的现成演示档案。
 

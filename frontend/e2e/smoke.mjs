@@ -311,8 +311,13 @@ async function assertHookedFishPresentation(page, rarity) {
   assert(typeof scene.fish.fishId === 'string' && scene.fish.fishId.length > 0, `the hooked fish carries its species id (${scene.fish?.fishId})`);
   assert(scene.fish.phase === 'hooked', 'the fish is attached to the line during the fight');
   assert(scene.fish.worldLength > 0.4, `the fish is scaled to a visible size (${scene.fish.worldLength.toFixed(2)} m)`);
-  assert(scene.shake.active === true && scene.shake.amplitude > 0, `the fight shakes the camera (amplitude ${scene.shake.amplitude.toFixed(4)})`);
-  assert(scene.shake.rarity === rarity, `the shake intensity follows the fish rarity (${rarity})`);
+  // The struggle shake pulses, so sample a few frames instead of one possible trough.
+  const shake = await page.waitForFunction(() => {
+    const state = window.__tideHarbor.getSceneState();
+    return state.shake.active === true && state.shake.amplitude > 0 ? state.shake : false;
+  }, null, { timeout: 4000 }).then((handle) => handle.jsonValue());
+  assert(shake.amplitude > 0, `the fight shakes the camera (amplitude ${shake.amplitude.toFixed(4)})`);
+  assert(shake.rarity === rarity, `the shake intensity follows the fish rarity (${rarity})`);
   const profiles = await page.evaluate(() => window.__tideHarbor.getStruggleProfiles());
   assert(profiles.COMMON.amplitude < profiles.RARE.amplitude && profiles.RARE.amplitude < profiles.LEGENDARY.amplitude,
     'rarer fish shake the view harder');
@@ -437,7 +442,7 @@ async function closeCatchModal(page) {
 }
 
 async function main() {
-  console.log(`Tide Harbor V0.3 first-person browser smoke → ${baseUrl}`);
+  console.log(`Tide Harbor V0.4 first-person + PK browser smoke → ${baseUrl}`);
   console.log(`Accounts: ${aliceName} (Alice) / ${bobName} (Bob)`);
   console.log(`Screenshots: ${screenshotDir}`);
   const browser = await chromium.launch({
@@ -645,16 +650,84 @@ async function main() {
     await alice.waitForFunction(() => !document.querySelector('.anglers-modal'));
 
     // -----------------------------------------------------------------
+    // 4.5 V0.4: walking along the shore and the PK arena
+    // -----------------------------------------------------------------
+    await lockPointer(alice, true);
+    const walkStart = await alice.evaluate(() => window.__tideHarbor.getSceneState().player);
+    assert(walkStart.walkable === true, 'the angler has a walkable area at the pier');
+    await alice.keyboard.down('KeyW');
+    await alice.waitForTimeout(650);
+    await alice.keyboard.up('KeyW');
+    await alice.waitForTimeout(120);
+    const walkForward = await alice.evaluate(() => window.__tideHarbor.getSceneState().player);
+    assert(walkForward.z < walkStart.z - 0.15, `W walks toward the water (z ${walkStart.z.toFixed(2)} → ${walkForward.z.toFixed(2)})`);
+    await alice.keyboard.down('KeyD');
+    await alice.waitForTimeout(2600);
+    await alice.keyboard.up('KeyD');
+    await alice.waitForTimeout(120);
+    const walkRight = await alice.evaluate(() => window.__tideHarbor.getSceneState().player);
+    assert(walkRight.x > walkStart.x + 0.6, `D strafes along the deck (x ${walkStart.x.toFixed(2)} → ${walkRight.x.toFixed(2)})`);
+    assert(walkRight.x <= 8.16, `the deck edge stops the angler before the water (x ${walkRight.x.toFixed(2)})`);
+    await alice.keyboard.down('KeyW');
+    await alice.waitForTimeout(1800);
+    await alice.keyboard.up('KeyW');
+    await alice.waitForTimeout(120);
+    const walkEdge = await alice.evaluate(() => window.__tideHarbor.getSceneState().player);
+    assert(walkEdge.z >= -2.46, `the water edge clamps the angler (z ${walkEdge.z.toFixed(2)})`);
+    await screenshot(alice, 'walking.png');
+
+    // Casting from the new position still works and uses the camera as origin.
+    if (!(await alice.evaluate(() => Boolean(document.pointerLockElement)))) {
+      anchor = await lockPointer(alice, true);
+    }
+    const movedCast = await catchUntilSuccess(alice, anchor, 140, -60, {});
+    assert(Boolean(movedCast?.fishName), `casting works from a walked-to position (${movedCast?.fishName})`);
+    await closeCatchModal(alice);
+    catches += 1;
+    coins = toInteger(await alice.locator('#stat-coins').innerText());
+    await alice.locator('#btn-leave-spot').click();
+    await alice.waitForSelector('#lobby-view:not(.is-hidden)', { timeout: 6000 });
+
+    // PK arena: host a 2v2 room alone, robots fill the other three slots.
+    await alice.locator('[data-action="pk-mode"][data-mode="DUO_2V2"]').click();
+    await alice.locator('[data-action="pk-create"]').click();
+    await alice.waitForSelector('#pk-room-panel:not(.is-hidden)', { timeout: 8000 });
+    const pkCode = (await alice.locator('#pk-room-code').innerText()).trim();
+    assert(/^[A-Z0-9]{6}$/.test(pkCode), `PK room exposes a six character code (${pkCode})`);
+    await screenshot(alice, 'pk-room.png');
+    await alice.locator('[data-action="pk-start"]').click();
+    await alice.waitForSelector('#pk-hud:not(.is-hidden)', { timeout: 8000 });
+    assert((await alice.locator('#pk-hud').innerText()).includes('队'), 'the in-match banner shows both teams');
+    await alice.waitForFunction(() => window.__tideHarbor.getFishingState().spotId !== null, null, { timeout: 8000 });
+    await alice.waitForTimeout(1500);
+    await screenshot(alice, 'pk-match.png');
+    await alice.waitForFunction(() => {
+      const panel = document.querySelector('.modal-panel');
+      return panel && panel.textContent?.includes('PK RESULT');
+    }, null, { timeout: 45000 });
+    const pkResultText = normalize(await alice.locator('.modal-panel').innerText());
+    assert(pkResultText.includes('2V2'), 'the PK result names the 2v2 mode');
+    assert(pkResultText.includes('机器人'), 'robots appear in the PK result rows');
+    assert(/A 队 .* B 队 .*/.test(pkResultText) || pkResultText.includes('金币'), 'the PK result lists each angler and their value');
+    await screenshot(alice, 'pk-result.png');
+    await alice.locator('.modal-panel [data-action="close-modal"]').click();
+    await alice.waitForSelector('#lobby-view:not(.is-hidden)', { timeout: 8000 });
+    await alice.waitForFunction(() => (document.querySelector('#pk-history')?.innerText ?? '').includes('2v2'), null, { timeout: 6000 });
+    assert((await alice.locator('#pk-history').innerText()).includes('2v2'), 'the finished match is listed in the lobby PK history');
+    await screenshot(alice, 'pk-history.png');
+
+    // -----------------------------------------------------------------
     // 5. Persistence across logout/login, then mobile lobby layout
     // -----------------------------------------------------------------
     const playTimeBeforeLogout = (await alice.locator('#stat-time').innerText()).trim();
+    const coinsBeforeLogout = toInteger(await alice.locator('#stat-coins').innerText());
     assert(playTimeBeforeLogout !== '00:00:00', `live game time advances while logged in (${playTimeBeforeLogout})`);
     assert(clockSeconds(playTimeBeforeLogout) >= timeBeforeShop, 'displayed game time stays monotonic through catch, workshop and directory updates');
     await alice.locator('#btn-logout').click();
     await alice.waitForSelector('#auth-screen:not(.is-hidden)', { timeout: 5000 });
     await alice.waitForFunction(() => document.querySelector('#auth-submit-label')?.textContent?.includes('登录，去海边'));
     await loginAccount(alice, aliceName);
-    assert(toInteger(await alice.locator('#stat-coins').innerText()) === coinsAfterPurchase, 'coins persist after logout and login');
+    assert(toInteger(await alice.locator('#stat-coins').innerText()) === coinsBeforeLogout, 'coins persist after logout and login');
     assert((await alice.locator('#stat-catches').innerText()).trim() === String(catches), 'catch total persists after logout and login');
     const playTimeAfterLogin = (await alice.locator('#stat-time').innerText()).trim();
     assert(clockSeconds(playTimeAfterLogin) >= clockSeconds(playTimeBeforeLogout) && clockSeconds(playTimeBeforeLogout) > 0,
@@ -736,7 +809,7 @@ async function main() {
     if (browserErrors.length > 0) {
       throw new Error(`Browser reported errors:\n${browserErrors.join('\n')}`);
     }
-  console.log('\nALL V0.3 BROWSER CHECKS PASSED');
+  console.log('\nALL V0.4 BROWSER CHECKS PASSED');
     console.log(`Result: ${catches} catches by Alice, coins ${coinsBeforeBuy} → ${coinsAfterPurchase}, medium power ${firstCatch.lastCast.powerPermille}‰ → full power ${fullCast.lastCast.powerPermille}‰ (${firstCatch.lastCast.distanceMeters.toFixed(2)} m → ${fullCast.lastCast.distanceMeters.toFixed(2)} m).`);
     console.log(`Bob (offline in directory): ${bobCatch.fishName} · ${bobCatch.castInfo}`);
   } finally {
@@ -749,7 +822,7 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error('\nV0.3 BROWSER SMOKE FAILED');
+  console.error('\nV0.4 BROWSER SMOKE FAILED');
   console.error(error);
   if (browserErrors.length > 0) {
     console.error('Collected browser errors:\n' + browserErrors.join('\n'));

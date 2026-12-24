@@ -48,6 +48,11 @@ fishing:
   cast-rare-bonus-max: 0.80
   cast-min-distance-meters: 5.0
   cast-max-distance-meters: 18.0
+  # V0.4 PK arena: 30 s scored window, faster bites so a match still lands fish.
+  pk-duration-ms: 30000
+  pk-countdown-ms: 3000
+  pk-bite-min-ms: 450
+  pk-bite-max-ms: 1100
 
 logging:
   charset:

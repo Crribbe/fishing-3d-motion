@@ -1,7 +1,7 @@
 export type Rarity = 'COMMON' | 'UNCOMMON' | 'RARE' | 'EPIC' | 'LEGENDARY';
 export type Slot = 'ROD' | 'LINE' | 'BAIT';
 export type Phase = 'IDLE' | 'CASTING' | 'BITE' | 'FIGHTING';
-export type ModalKind = 'shop' | 'anglers' | 'catch' | null;
+export type ModalKind = 'shop' | 'anglers' | 'catch' | 'pk' | null;
 export type ShopFilter = Slot;
 
 export interface RarityInfo {
