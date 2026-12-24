@@ -199,5 +199,62 @@ class TestBleSessionPipeline(unittest.TestCase):
         self.assertLessEqual(casts[0]["detail"]["power_permille"], 1000)
 
 
+class _FakeAdv:
+    def __init__(self, local_name=None, service_uuids=None, rssi=-60):
+        self.local_name = local_name
+        self.service_uuids = service_uuids or []
+        self.rssi = rssi
+
+
+class _FakeDev:
+    def __init__(self, address, name=None):
+        self.address = address
+        self.name = name
+
+
+class _FakeScanner:
+    results = {}
+
+    @classmethod
+    async def discover(cls, timeout=0.0, return_adv=True):
+        return cls.results
+
+
+class TestBleScanMatch(unittest.TestCase):
+    """BleControllerLoop._scan_once 的匹配逻辑：Service UUID / 名称前缀 / 指定地址 / RSSI 取最强。"""
+
+    @staticmethod
+    def _loop(**kwargs):
+        from ble_receiver import BleControllerLoop
+        return BleControllerLoop(lambda *a, **k: None, scan_timeout=0.0, **kwargs)
+
+    def test_match_by_uuid_prefix_address_and_rssi(self):
+        from ble_codec import BLE_SERVICE_UUID
+        _FakeScanner.results = {
+            "AA:00:00:00:00:01": (_FakeDev("AA:00:00:00:00:01", "Other"), _FakeAdv("Other", [], -40)),
+            "AA:00:00:00:00:02": (_FakeDev("AA:00:00:00:00:02", None), _FakeAdv(None, [BLE_SERVICE_UUID.upper()], -70)),
+            "AA:00:00:00:00:03": (_FakeDev("AA:00:00:00:00:03", "TideHarbor-2"), _FakeAdv("TideHarbor-2", [], -55)),
+        }
+        # 名称前缀 + UUID 都命中时取 RSSI 最强
+        device, name = asyncio.run(self._loop()._scan_once(_FakeScanner))
+        self.assertEqual(device.address, "AA:00:00:00:00:03")
+        self.assertEqual(name, "TideHarbor-2")
+
+        # 只剩 Service UUID 命中
+        device, name = asyncio.run(self._loop(name_prefix="NoSuchPrefix")._scan_once(_FakeScanner))
+        self.assertEqual(device.address, "AA:00:00:00:00:02")
+
+        # 指定地址优先
+        device, name = asyncio.run(self._loop(address="AA:00:00:00:00:01")._scan_once(_FakeScanner))
+        self.assertEqual(device.address, "AA:00:00:00:00:01")
+        self.assertEqual(name, "Other")
+
+        # 无匹配
+        _FakeScanner.results = {
+            "AA:00:00:00:00:01": (_FakeDev("AA:00:00:00:00:01", "Other"), _FakeAdv("Other", [], -40)),
+        }
+        self.assertIsNone(asyncio.run(self._loop()._scan_once(_FakeScanner)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
