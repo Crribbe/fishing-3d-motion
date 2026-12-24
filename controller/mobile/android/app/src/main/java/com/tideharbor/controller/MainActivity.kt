@@ -1,6 +1,8 @@
 package com.tideharbor.controller
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -8,11 +10,16 @@ import android.hardware.SensorManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -25,22 +32,28 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * 钓鱼体感手柄 · Android 原生版（阶段三）
+ * 钓鱼体感手柄 · Android 原生版（支持 Wi-Fi WebSocket 与蓝牙 BLE 双模传输）。
  *
- * 职责与网页版（controller/mobile/web-controller/index.html）完全等价：
- *   传感器 → 组协议 JSON → WebSocket 发到 PC（server.py /ws?role=phone）
- * 所有姿态解算 / 手势识别 / ML 推理都在 PC 端，App 只做「采集 + 打点」。
+ * 所有姿态解算 / 手势识别 / ML 推理都在 PC 端，App 只做「采集 + 打点」：
+ * - Wi-Fi 模式：OkHttp WebSocket → wss://<PC-IP>:8443/ws?role=phone（协议 v0.2 JSON）
+ * - 蓝牙模式：BLE Peripheral（GATT Server）→ PC `python server.py --ble`（协议 v0.3 二进制 + NDJSON）
  *
  * 坐标系约定（与 W3C DeviceMotion 对齐）：
  *   acc / accg : 设备坐标 x,y,z（右、上、屏朝外），单位 m/s²
  *   rot        : α=绕 z 轴（α ← Android gyro z），β=绕 x 轴（β ← gyro x），γ=绕 y 轴（γ ← gyro y），单位 °/s
  *   orient     : 由旋转矢量解算的 azimuth/pitch/roll（°），α 归一到 0~360
- * 时间基准 t：自连接建立起经过的毫秒数（elapsedRealtime 单调钟，对应网页版 performance.now）
+ * 时间基准 t：自连接/订阅建立起经过的毫秒数（elapsedRealtime 单调钟）
  */
-class MainActivity : AppCompatActivity(), SensorEventListener {
+class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralController.Listener {
+
+    private enum class TransportMode { WIFI, BLE }
 
     // ---------- UI ----------
+    private lateinit var rgMode: RadioGroup
+    private lateinit var rbWifi: RadioButton
+    private lateinit var rbBle: RadioButton
     private lateinit var etUrl: EditText
+    private lateinit var tvBleHint: TextView
     private lateinit var btnConnect: Button
     private lateinit var btnCalibrate: Button
     private lateinit var btnCast: Button
@@ -50,15 +63,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var tvStatus: TextView
     private lateinit var tvReadout: TextView
 
-    // ---------- 网络 ----------
+    // ---------- 传输模式 ----------
+    @Volatile private var mode = TransportMode.WIFI
+    @Volatile private var running = false // 用户是否处于「连接/广播」状态
+
+    // Wi-Fi WebSocket
     private val client = OkHttpClient.Builder().build()
     @Volatile private var webSocket: WebSocket? = null
     @Volatile private var wsConnected = false
-    @Volatile private var running = false // 用户是否处于「连接/采集」状态
+
+    // 蓝牙 BLE 外设
+    private lateinit var bleController: BlePeripheralController
+    @Volatile private var bleStreaming = false
+    private var lastBleOrientSentMs = 0L
+
     private var scheduler: ScheduledExecutorService? = null
 
     // ---------- 传感器 ----------
     private lateinit var sensorManager: SensorManager
+    @Volatile private var hasGyroSensor = false
 
     // 最新角速度（rad/s，设备坐标）：Android gyro values = [绕 x, 绕 y, 绕 z]
     @Volatile private var gyroX = 0.0
@@ -68,12 +91,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     // 最新线性加速度（已去重力 m/s²）：部分机型没有该传感器 → NaN 占位，协议里发 null
     @Volatile private var linAcc = doubleArrayOf(Double.NaN, Double.NaN, Double.NaN)
 
-    // 界面读数缓存（只在 UI 线程读）
+    // 界面读数缓存
     @Volatile private var dispAcc = doubleArrayOf(0.0, 0.0, 0.0)
     @Volatile private var dispOrient = doubleArrayOf(0.0, 0.0, 0.0)
 
     // ---------- 统计 ----------
-    @Volatile private var startElapsed = 0L // 连接建立的时刻（elapsedRealtime），作为 t=0
+    @Volatile private var startElapsed = 0L
     @Volatile private var inSecond = 0
     @Volatile private var rate = 0
     @Volatile private var sent = 0
@@ -82,11 +105,26 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var seqOrient = 0
     private var lastMotionTsNs = 0L
 
+    // Android 12+ 运行时蓝牙权限申请
+    private val blePermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            if (results.values.all { it }) {
+                startBleInternal()
+            } else {
+                tvStatus.text = "未授予蓝牙权限，无法开启 BLE 模式"
+                setModeToggleEnabled(true)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        rgMode = findViewById(R.id.rgMode)
+        rbWifi = findViewById(R.id.rbWifi)
+        rbBle = findViewById(R.id.rbBle)
         etUrl = findViewById(R.id.etUrl)
+        tvBleHint = findViewById(R.id.tvBleHint)
         btnConnect = findViewById(R.id.btnConnect)
         btnCalibrate = findViewById(R.id.btnCalibrate)
         btnCast = findViewById(R.id.btnCast)
@@ -97,10 +135,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         tvReadout = findViewById(R.id.tvReadout)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
+        hasGyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+        bleController = BlePeripheralController(this, this)
 
-        // 记住上次用的地址，下次打开不用重敲
         val prefs = getSharedPreferences("controller", MODE_PRIVATE)
         etUrl.setText(prefs.getString("url", ""))
+        mode = if (prefs.getString("mode", "wifi") == "ble") TransportMode.BLE else TransportMode.WIFI
+        if (mode == TransportMode.BLE) {
+            rbBle.isChecked = true
+        } else {
+            rbWifi.isChecked = true
+        }
+        applyModeUi()
+
+        rgMode.setOnCheckedChangeListener { _, checkedId ->
+            if (running) return@setOnCheckedChangeListener
+            mode = if (checkedId == R.id.rbBle) TransportMode.BLE else TransportMode.WIFI
+            prefs.edit().putString("mode", if (mode == TransportMode.BLE) "ble" else "wifi").apply()
+            applyModeUi()
+        }
 
         btnConnect.setOnClickListener { if (running) disconnect() else connect() }
         btnCalibrate.setOnClickListener { sendCalib() }
@@ -115,19 +168,36 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             webSocket?.close(1000, "activity destroyed")
         } catch (_: Exception) {
         }
+        bleController.stop()
         cleanup("已退出")
         super.onDestroy()
     }
 
-    // ------------------------------------------------------------------ 连接管理
-    private fun connect() {
-        val url = etUrl.text.toString().trim()
-        if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
-            tvStatus.text = "地址需以 ws:// 或 wss:// 开头"
-            return
+    // ------------------------------------------------------------------ 模式与 UI
+    private fun applyModeUi() {
+        val isBle = (mode == TransportMode.BLE)
+        etUrl.visibility = if (isBle) View.GONE else View.VISIBLE
+        tvBleHint.visibility = if (isBle) View.VISIBLE else View.GONE
+        btnConnect.text = when {
+            running && isBle -> "停止 BLE"
+            running -> "断开"
+            isBle -> "开启 BLE 广播"
+            else -> "连接"
         }
-        getSharedPreferences("controller", MODE_PRIVATE).edit().putString("url", url).apply()
+    }
 
+    private fun setModeToggleEnabled(enabled: Boolean) {
+        rbWifi.isEnabled = enabled
+        rbBle.isEnabled = enabled
+    }
+
+    private fun isTransportReady(): Boolean = when (mode) {
+        TransportMode.WIFI -> running && wsConnected
+        TransportMode.BLE -> running && bleStreaming
+    }
+
+    // ------------------------------------------------------------------ 连接管理
+    private fun resetCounters() {
         seqMotion = 0
         seqOrient = 0
         sent = 0
@@ -135,57 +205,106 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         rate = 0
         rtt = Double.NaN
         lastMotionTsNs = 0L
+        lastBleOrientSentMs = 0L
         startElapsed = SystemClock.elapsedRealtime()
+    }
 
+    private fun connect() {
+        if (mode == TransportMode.BLE) {
+            connectBle()
+        } else {
+            connectWifi()
+        }
+    }
+
+    private fun connectWifi() {
+        val url = etUrl.text.toString().trim()
+        if (!url.startsWith("ws://") && !url.startsWith("wss://")) {
+            tvStatus.text = "地址需以 ws:// 或 wss:// 开头"
+            return
+        }
+        getSharedPreferences("controller", MODE_PRIVATE).edit().putString("url", url).apply()
+
+        resetCounters()
         tvStatus.text = "连接中…"
-        btnConnect.text = "断开"
         running = true
-        // 屏幕常亮：体感游戏频繁甩动手机，不希望中途熄屏
+        setModeToggleEnabled(false)
+        applyModeUi()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         webSocket = client.newWebSocket(Request.Builder().url(url).build(), wsListener)
+    }
+
+    private fun connectBle() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val needed = arrayOf(
+                Manifest.permission.BLUETOOTH_ADVERTISE,
+                Manifest.permission.BLUETOOTH_CONNECT,
+            ).filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (needed.isNotEmpty()) {
+                setModeToggleEnabled(false)
+                blePermissionLauncher.launch(needed.toTypedArray())
+                return
+            }
+        }
+        startBleInternal()
+    }
+
+    private fun startBleInternal() {
+        resetCounters()
+        running = true
+        bleStreaming = false
+        setModeToggleEnabled(false)
+        applyModeUi()
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (!bleController.start()) {
+            running = false
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            setModeToggleEnabled(true)
+            applyModeUi()
+        }
     }
 
     private fun disconnect() {
         val ws = webSocket
         running = false
+        bleStreaming = false
         try {
             ws?.close(1000, "bye")
         } catch (_: Exception) {
         }
-        cleanup("已断开")
+        bleController.stop()
+        cleanup(if (mode == TransportMode.BLE) "已停止 BLE" else "已断开")
     }
 
     /** 收尾：停定时器、注销传感器、恢复 UI（可从任意线程调用） */
     private fun cleanup(reason: String) {
         running = false
         wsConnected = false
+        bleStreaming = false
         webSocket = null
         stopTimers()
         runOnUiThread {
             sensorManager.unregisterListener(this)
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             tvStatus.text = reason
-            btnConnect.text = "连接"
+            setModeToggleEnabled(true)
+            applyModeUi()
         }
     }
 
+    // ------------------------------------------------------------------ Wi-Fi WebSocket 回调
     private val wsListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             wsConnected = true
             runOnUiThread {
                 if (this@MainActivity.webSocket !== webSocket) return@runOnUiThread
                 startElapsed = SystemClock.elapsedRealtime()
-                // 在主线程注册传感器 → onSensorChanged 回调也落在主线程，无需跨线程同步
                 registerSensors()
                 startTimers()
                 tvStatus.text = "已连接 · 采集中"
-                val hello = JSONObject()
-                    .put("v", 0)
-                    .put("type", "hello")
-                    .put("role", "phone")
-                    .put("device", "Android ${Build.MODEL}")
-                    .put("ua", "FishingController-Android/0.1.0 (${Build.MANUFACTURER} ${Build.MODEL}, SDK ${Build.VERSION.SDK_INT})")
-                webSocket.send(hello.toString())
+                webSocket.send(buildHello("ws").toString())
             }
         }
 
@@ -195,16 +314,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             } catch (_: Exception) {
                 return
             }
-            when (msg.optString("type")) {
-                "pong" -> {
-                    val t = msg.optDouble("t", Double.NaN)
-                    if (!t.isNaN()) rtt = nowMs() - t
-                }
-                "calib" -> {
-                    val state = msg.optString("state")
-                    runOnUiThread { tvStatus.text = "校准状态：$state" }
-                }
-            }
+            handleIncomingCommand(msg)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -220,18 +330,90 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    // ------------------------------------------------------------------ 发送
-    private fun send(msg: JSONObject) {
-        if (!wsConnected) return
-        webSocket?.send(msg.toString())
+    // ------------------------------------------------------------------ BLE 外设回调
+    override fun onBleStatus(message: String) {
+        runOnUiThread {
+            if (running && mode == TransportMode.BLE) {
+                tvStatus.text = message
+            }
+        }
+    }
+
+    override fun onBleStreamingChanged(active: Boolean) {
+        bleStreaming = active
+        runOnUiThread {
+            if (mode != TransportMode.BLE) return@runOnUiThread
+            if (active && running) {
+                resetCounters()
+                registerSensors()
+                startTimers()
+            } else {
+                stopTimers()
+                sensorManager.unregisterListener(this)
+            }
+        }
+    }
+
+    override fun onBleControlSubscribed() {
+        if (running && mode == TransportMode.BLE) {
+            bleController.sendControlJson(buildHello("ble"))
+        }
+    }
+
+    override fun onBleCommand(message: JSONObject) {
+        handleIncomingCommand(message)
+    }
+
+    override fun onBleFatalError(reason: String) {
+        cleanup(reason)
+    }
+
+    // ------------------------------------------------------------------ 控制消息收发（Wi-Fi & BLE 共用）
+    private fun buildHello(transport: String): JSONObject {
+        val deviceName = if (transport == "ble") "Android ${Build.MODEL} (BLE)" else "Android ${Build.MODEL}"
+        return JSONObject()
+            .put("v", 0)
+            .put("type", "hello")
+            .put("role", "phone")
+            .put("device", deviceName)
+            .put(
+                "ua",
+                "FishingController-Android/0.2.0 ($transport; ${Build.MANUFACTURER} ${Build.MODEL}, SDK ${Build.VERSION.SDK_INT})"
+            )
+    }
+
+    private fun handleIncomingCommand(msg: JSONObject) {
+        when (msg.optString("type")) {
+            "pong" -> {
+                val t = msg.optDouble("t", Double.NaN)
+                if (!t.isNaN()) rtt = nowMs() - t
+            }
+            "calib" -> {
+                val state = msg.optString("state")
+                val reason = msg.optString("reason")
+                val text = if (reason.isNotEmpty()) "校准状态：$state（$reason）" else "校准状态：$state"
+                runOnUiThread { tvStatus.text = text }
+            }
+        }
+    }
+
+    private fun sendControl(msg: JSONObject) {
+        when (mode) {
+            TransportMode.WIFI -> {
+                if (wsConnected) webSocket?.send(msg.toString())
+            }
+            TransportMode.BLE -> {
+                bleController.sendControlJson(msg)
+            }
+        }
     }
 
     private fun sendCalib() {
-        if (!running || !wsConnected) {
+        if (!isTransportReady()) {
             tvStatus.text = "未连接，无法校准"
             return
         }
-        send(
+        sendControl(
             JSONObject()
                 .put("v", 0)
                 .put("type", "calib")
@@ -242,11 +424,11 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     }
 
     private fun sendLabel(gesture: String) {
-        if (!running || !wsConnected) {
+        if (!isTransportReady()) {
             tvStatus.text = "未连接，打点无效"
             return
         }
-        send(
+        sendControl(
             JSONObject()
                 .put("v", 0)
                 .put("type", "label")
@@ -260,15 +442,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         stopTimers()
         val s = Executors.newSingleThreadScheduledExecutor()
         scheduler = s
-        // 每 1 秒 ping 一次，测 RTT
+        // 每 1 秒 ping 一次，测 RTT（Wi-Fi 与 BLE 控制通道均支持）
         s.scheduleAtFixedRate({
-            send(JSONObject().put("v", 0).put("type", "ping").put("t", r3(nowMs())))
+            sendControl(JSONObject().put("v", 0).put("type", "ping").put("t", r3(nowMs())))
         }, 1, 1, TimeUnit.SECONDS)
         // 每 1 秒上报一次发送端统计
         s.scheduleAtFixedRate({
             rate = inSecond
             inSecond = 0
-            send(
+            sendControl(
                 JSONObject()
                     .put("v", 0)
                     .put("type", "stats")
@@ -291,7 +473,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     // ------------------------------------------------------------------ 传感器
     private fun registerSensors() {
-        // 16.67 ms ≈ 60Hz，与网页版 motion 事件频率对齐（PC 端 ML 会重采样到 60Hz）
+        // 16.67 ms ≈ 60Hz，与网页版 motion 事件频率对齐
         val periodUs = 16_666
         sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             ?.let { sensorManager.registerListener(this, it, periodUs) }
@@ -324,39 +506,60 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 val ay = event.values[1].toDouble()
                 val az = event.values[2].toDouble()
                 dispAcc = doubleArrayOf(ax, ay, az)
-                if (!running || !wsConnected) return
+                if (!isTransportReady()) return
 
-                // interval 用硬件时间戳（ns）算与上一个 motion 事件的间隔，比 wall clock 稳
+                val tMs = nowMs()
+                val seq = ++seqMotion
+                val rotAlpha = Math.toDegrees(gyroZ)
+                val rotBeta = Math.toDegrees(gyroX)
+                val rotGamma = Math.toDegrees(gyroY)
+
+                if (mode == TransportMode.BLE) {
+                    val frame = BlePeripheralController.encodeMotionFrame(
+                        seq = seq,
+                        tMs = tMs,
+                        ax = ax,
+                        ay = ay,
+                        az = az,
+                        rotAlpha = rotAlpha,
+                        rotBeta = rotBeta,
+                        rotGamma = rotGamma,
+                        hasGyro = hasGyroSensor,
+                    )
+                    if (bleController.sendMotion(frame)) {
+                        sent++
+                        inSecond++
+                    }
+                    return
+                }
+
+                // Wi-Fi WebSocket 路径（与原 v0.1/v0.2 协议完全一致）
                 val interval =
                     if (lastMotionTsNs > 0L) (event.timestamp - lastMotionTsNs) / 1_000_000.0
                     else Double.NaN
                 lastMotionTsNs = event.timestamp
 
-                val gx = gyroX
-                val gy = gyroY
-                val gz = gyroZ
                 val lin = linAcc
                 val msg = JSONObject()
                     .put("v", 0)
                     .put("type", "motion")
-                    .put("seq", ++seqMotion)
-                    .put("t", r3(nowMs()))
+                    .put("seq", seq)
+                    .put("t", r3(tMs))
                     .put("acc", JSONObject().put("x", r3(ax)).put("y", r3(ay)).put("z", r3(az)))
                     .put(
                         "accg",
                         if (lin[0].isNaN()) JSONObject.NULL
                         else JSONObject().put("x", r3(lin[0])).put("y", r3(lin[1])).put("z", r3(lin[2]))
                     )
-                    // 设备轴 → 协议轴：α=z 轴, β=x 轴, γ=y 轴（弧度转度）
                     .put(
                         "rot",
                         JSONObject()
-                            .put("alpha", r3(Math.toDegrees(gz)))
-                            .put("beta", r3(Math.toDegrees(gx)))
-                            .put("gamma", r3(Math.toDegrees(gy)))
+                            .put("alpha", r3(rotAlpha))
+                            .put("beta", r3(rotBeta))
+                            .put("gamma", r3(rotGamma))
                     )
                     .put("interval", if (interval.isNaN()) JSONObject.NULL else r3(interval))
-                send(msg)
+                sendControl(msg)
                 sent++
                 inSecond++
             }
@@ -366,23 +569,41 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                 SensorManager.getRotationMatrixFromVector(rotMatrix, event.values)
                 val orientation = FloatArray(3)
                 SensorManager.getOrientation(rotMatrix, orientation)
-                // Android orientation = [azimuth(绕 z), pitch(绕 x), roll(绕 y)]，单位弧度
                 var alpha = Math.toDegrees(orientation[0].toDouble())
-                if (alpha < 0) alpha += 360.0 // 与 W3C alpha 的 0~360 约定一致
+                if (alpha < 0) alpha += 360.0
                 val beta = Math.toDegrees(orientation[1].toDouble())
                 val gamma = Math.toDegrees(orientation[2].toDouble())
                 dispOrient = doubleArrayOf(alpha, beta, gamma)
-                if (!running || !wsConnected) return
+                if (!isTransportReady()) return
+
+                val tMs = nowMs()
+                if (mode == TransportMode.BLE) {
+                    // BLE 下 orient 节流至 ~15Hz（仅用于 rod_dir 展示，为 60Hz motion 留足带宽）
+                    val nowEl = SystemClock.elapsedRealtime()
+                    if (nowEl - lastBleOrientSentMs < 65L) return
+                    lastBleOrientSentMs = nowEl
+                    val frame = BlePeripheralController.encodeOrientFrame(
+                        seq = ++seqOrient,
+                        tMs = tMs,
+                        alpha = alpha,
+                        beta = beta,
+                        gamma = gamma,
+                    )
+                    if (bleController.sendOrient(frame)) {
+                        sent++
+                    }
+                    return
+                }
 
                 val msg = JSONObject()
                     .put("v", 0)
                     .put("type", "orient")
                     .put("seq", ++seqOrient)
-                    .put("t", r3(nowMs()))
+                    .put("t", r3(tMs))
                     .put("alpha", r3(alpha))
                     .put("beta", r3(beta))
                     .put("gamma", r3(gamma))
-                send(msg)
+                sendControl(msg)
                 sent++
             }
         }
@@ -400,23 +621,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val beta = Math.toDegrees(gyroX)
         val gamma = Math.toDegrees(gyroY)
         val rttText = if (rtt.isNaN()) "—" else String.format(Locale.US, "%.1f", rtt)
+        val modeTag = if (mode == TransportMode.BLE) "BLE" else "Wi-Fi"
         tvReadout.text = String.format(
             Locale.US,
             "acc   %7.2f %7.2f %7.2f m/s²\n" +
                 "rotα  %7.1f  β %7.1f  γ %7.1f °/s\n" +
                 "orient %7.1f %7.1f %7.1f °\n" +
-                "采样率 %d Hz · RTT %s ms · 已发 %d",
+                "[%s] 采样率 %d Hz · RTT %s ms · 已发 %d",
             a[0], a[1], a[2],
             alpha, beta, gamma,
             o[0], o[1], o[2],
-            rate, rttText, sent
+            modeTag, rate, rttText, sent
         )
     }
 
     // ------------------------------------------------------------------ 小工具
-    /** 自连接建立起经过的毫秒数（单调钟，不用 System.currentTimeMillis 以免受系统时间调整影响） */
     private fun nowMs(): Double = (SystemClock.elapsedRealtime() - startElapsed).toDouble()
 
-    /** 保留 3 位小数，与网页版 round3 一致，控制 JSON 体积 */
     private fun r3(v: Double): Double = Math.round(v * 1000.0) / 1000.0
 }

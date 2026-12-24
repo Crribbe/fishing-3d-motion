@@ -1,12 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 唯一权限：Wi-Fi 局域网 WebSocket 通信（不需要定位/存储/相机） -->
+    <!-- Wi-Fi 局域网 WebSocket 通信 -->
     <uses-permission android:name="android.permission.INTERNET" />
 
-    <!-- 加速度计必需；陀螺仪/旋转矢量/线性加速度缺失时 App 自动降级（对应字段发 null） -->
+    <!-- 蓝牙 BLE 外设模式权限（Android 8–11 使用旧权限；Android 12+ 使用细粒度权限，不申请定位） -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+
+    <!-- 加速度计必需；陀螺仪与 BLE 缺失时仍可安装运行对应模式 -->
     <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="true" />
     <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
 
     <application
         android:allowBackup="true"

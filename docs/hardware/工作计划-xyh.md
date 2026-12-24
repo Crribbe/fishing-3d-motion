@@ -23,7 +23,7 @@
 | 2 | 姿态解算 + 钓鱼动作识别（抛竿 / 提竿 / 收线） | ✅ 已完成（规则 + ML 首版；ML 待用 App 数据重训） | PC 端算法模块、数据录制/回放、协议 v0.2（pose / event） |
 | 3 | 原生 App：先 Android（Kotlin）跑通，再加 iPhone（Swift） | ✅ Android 已跑通（真机联调）；iPhone 待做 | `controller/mobile/android/`、`controller/mobile/ios/` |
 | 4 | 对接 wjj 的 3D 钓鱼客户端（联调：甩手机 → 游戏抛竿） | 🔄 初版已跑通（v0.3，`frontend/e2e/controller.mjs` 通过） | [game-integration.md](./game-integration.md)、`frontend/src/controllerBridge.ts` |
-| 5 | ESP32 / Arduino 固件（复用同一协议）+ 蓝牙 BLE 接入 | ⏳ 待开始 | `controller/esp32/`、`controller/arduino/` |
+| 5 | 蓝牙 BLE 接入（手机 BLE 外设 ↔ PC `bleak`）+ ESP32 / Arduino 固件 | 🔄 手机 BLE 双模已实现（PC 端单测与蓝牙扫描验证通过；Android 待有 SDK 的机器构建 APK 并真机实测）；ESP32/Arduino 待硬件 | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3 |
 
 **关键设计原则**：手机（及以后的开发板）只发**原始数据**，滤波 / 姿态解算 / 动作识别全部放在 PC 端 —— 这样算法可以离线调参、录制回放，ESP32 / Arduino 发同样的原始数据即可复用整套算法。
 

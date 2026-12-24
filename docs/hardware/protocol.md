@@ -283,3 +283,43 @@ PC 端互补滤波姿态解算的连续输出，供监视页画鱼竿、游戏�
 1. 新增类型 `pose` / `calib`；旧监视页忽略未知 type，新旧页面可同时在线。
 2. 旧手机（v:0 协议、无校准按钮）+ 新 PC：照常工作，仅没有手动校准。
 3. 新手机 + 旧 PC：`calib` 请求被静默丢弃，手机 3 秒未收到 `calib/state` 时提示升级 PC 端。
+
+---
+
+## 9. v0.3 增量（蓝牙 BLE 传输层协议）
+
+面向无 Wi-Fi / AP 隔离 / 后续 ESP32 & Arduino 开发板场景，新增 **BLE GATT 传输层**。
+手机原生 App（Android Peripheral）与未来开发板固件共用同一套 GATT UUID 与二进制帧格式；
+PC 端 `ble_receiver.py`（基于 `bleak`）将收到的 BLE 数据解码为与 v0.1/v0.2 完全等价的消息字典，喂入共享的 `ControllerSession`，**监视页与 3D 游戏客户端零改动**。
+
+### 9.1 GATT Service 与特征值
+
+| 项目 | UUID | 方向 / 属性 | 用途 |
+| :--- | :--- | :--- | :--- |
+| Service | `a7b50001-3d4e-4b9a-9f12-546964654861` | Primary Service | 广播主包携带该 128-bit UUID（设备名放 ScanResponse） |
+| Sensor Notify | `a7b50002-3d4e-4b9a-9f12-546964654861` | Phone/MCU → PC (`NOTIFY`) | 紧凑小端序二进制 IMU 帧（≤20 字节） |
+| Control TX | `a7b50003-3d4e-4b9a-9f12-546964654861` | Phone/MCU → PC (`NOTIFY`) | UTF-8 NDJSON 控制消息（`hello` / `calib` / `label` / `stats` / `ping`） |
+| Command RX | `a7b50004-3d4e-4b9a-9f12-546964654861` | PC → Phone/MCU (`WRITE` / `WRITE_NO_RESPONSE`) | UTF-8 NDJSON 下行响应（`calib` 状态 / `pong`） |
+
+### 9.2 二进制传感器帧（Sensor Notify，小端序）
+
+单包严格控制在 **≤20 字节**（BLE 4.0 默认 ATT 载荷上限），不依赖 MTU 协商即可零分片稳定跑 50–60 Hz：
+
+- **`0x01` Motion 帧（20 字节，`<BBHIhhhhhh`）**
+
+  | 偏移 | 类型 | 字段 | 换算与说明 |
+  | :---: | :--- | :--- | :--- |
+  | `0` | `uint8` | `frame_type` | 固定 `0x01` |
+  | `1` | `uint8` | `flags` | bit 0 (`0x01`) = 是否含陀螺仪；为 0 时解码 `rot = null` |
+  | `2..3` | `uint16` | `seq16` | 循环序号（PC 端自动展开为单调递增 `seq`） |
+  | `4..7` | `uint32` | `t_ms` | 发送端单调时钟 ms（PC 端由相邻帧差值推导 `interval`） |
+  | `8..13` | `int16 × 3` | `ax, ay, az` | 原始值 / `100.0` → m/s²（覆盖 ±327.67 m/s²） |
+  | `14..19` | `int16 × 3` | `rα, rβ, rγ` | 原始值 / `10.0` → °/s（覆盖 ±3276.7 °/s；轴向与 W3C 一致） |
+
+- **`0x02` Orient 帧（14 字节，`<BBHIhhh`）**
+  - `frame_type=0x02`、`flags=0`、`seq16`、`t_ms`、`alpha/beta/gamma`（`int16 × 3`，原始值 / `10.0` → °），BLE 下建议节流至 ~15 Hz。
+
+### 9.3 控制通道与 `status` 增补
+
+- Control TX / Command RX 均以 `\n` 作为消息边界，按 `max(20, MTU - 3)` 字节切片传输，接收端先按字节缓冲再按 `\n` 解码 UTF-8 JSON。
+- `status.controller` 新增可选字段 `transport`（`"ws"` 或 `"ble"`，无控制器时为 `null`），向后兼容旧订阅端。

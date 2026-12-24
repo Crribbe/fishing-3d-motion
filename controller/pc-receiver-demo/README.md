@@ -11,7 +11,10 @@
 controller/
 ├── mobile/web-controller/index.html   # 手机端页面（由本服务在 /phone 提供）
 └── pc-receiver-demo/
-    ├── server.py                      # FastAPI + Uvicorn：HTTPS 静态页 + WebSocket 接收/转发
+    ├── server.py                      # FastAPI + Uvicorn：HTTPS 静态页 + WebSocket / BLE 双模接收
+    ├── ble_codec.py                   # BLE 20B 二进制 IMU 帧编解码与 NDJSON 分包重组
+    ├── ble_receiver.py                # PC 端 BLE Central（基于 bleak，自动扫描/重连）
+    ├── test_ble.py                    # BLE 编解码与会话管线单元测试
     ├── simulate_controller.py         # 无手机时的模拟控制器（假数据）
     ├── static/monitor.html            # PC 实时监视页面（数值卡片 + 波形 + RTT）
     ├── requirements.txt
@@ -109,8 +112,21 @@ cloudflared tunnel --url http://localhost:8443
 ## 3. 启动接收端
 
 ```bash
+# 仅 Wi-Fi WebSocket
 python server.py
+
+# 同时开启蓝牙 BLE 接收（推荐：免配对、免 Wi-Fi / 证书，自动扫描 Android App / ESP32 手柄）
+python server.py --ble
+
+# 可选：指定 BLE 名称前缀或精确 MAC 地址
+python server.py --ble --ble-name TideHarbor
+python server.py --ble --ble-address AA:BB:CC:DD:EE:FF
 ```
+
+> **蓝牙模式说明**：
+> - Windows 需开启系统蓝牙，并在环境中安装 `bleak`（`pip install -r requirements.txt` 已包含）。
+> - Android App 切换到 **「蓝牙 (BLE)」** 点击「开启 BLE 广播」后，PC 端会自动发现 `SERVICE_UUID = a7b50001-3d4e-4b9a-9f12-546964654861` 并连接，**不需要在 Windows 蓝牙设置里预先配对**。
+> - 蓝牙数据解码后与 Wi-Fi 共享同一套 `GesturePipeline` / 录制 / 监视页 / 游戏 `ws?role=game` 通道，游戏侧零改动。
 
 启动后终端会打印：
 
@@ -192,6 +208,7 @@ python -m gesture.sweep recordings/<时间戳>/session-1.csv --labels recordings
 
 ```bash
 python -m gesture.test_detectors    # 15 个合成数据用例（姿态/抛竿/提竿/收线/噪声）
+python -m unittest test_ble -v      # 6 个 BLE 二进制编解码、分包重组与会话管线集成用例
 ```
 
 ### ML 手势分类器（阶段二·ML）
