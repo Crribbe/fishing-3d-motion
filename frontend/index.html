@@ -149,7 +149,42 @@
               <div class="eyebrow eyebrow-light"><span class="eyebrow-dot"></span>CHOOSE YOUR WATER</div>
               <h2 id="lobby-title" class="lobby-title">今天，想在哪片海下竿？</h2>
               <p id="lobby-welcome" class="lobby-welcome"></p>
+              <section id="pk-arena" class="pk-arena glass-dark" aria-labelledby="pk-title">
+                <div class="pk-arena-head">
+                  <div>
+                    <span class="mini-label">PK ARENA · 30 秒</span>
+                    <h3 id="pk-title">组队开房，比谁钓得更值钱</h3>
+                  </div>
+                  <span id="pk-status" class="pk-status">未开始</span>
+                </div>
+                <div id="pk-lobby-actions" class="pk-actions">
+                  <div class="pk-mode-group" role="group" aria-label="PK 模式">
+                    <button type="button" class="pk-mode is-active" data-action="pk-mode" data-mode="SOLO_1V1" aria-pressed="true">1v1</button>
+                    <button type="button" class="pk-mode" data-action="pk-mode" data-mode="DUO_2V2" aria-pressed="false">2v2</button>
+                  </div>
+                  <button type="button" class="btn btn-primary" data-action="pk-create">创建房间</button>
+                  <form id="pk-join-form" class="pk-join" data-action="pk-join-form">
+                    <input id="pk-code-input" type="text" maxlength="6" placeholder="房间码" autocomplete="off" spellcheck="false" aria-label="房间码" />
+                    <button type="submit" class="btn btn-ghost">加入</button>
+                  </form>
+                </div>
+                <div id="pk-room-panel" class="pk-room is-hidden">
+                  <div class="pk-room-head">
+                    <span class="pk-code">房间码 <strong id="pk-room-code">------</strong></span>
+                    <span id="pk-room-mode" class="pk-room-mode">1v1</span>
+                  </div>
+                  <div id="pk-room-members" class="pk-members"></div>
+                  <div class="pk-room-actions">
+                    <button type="button" class="btn btn-primary" data-action="pk-start">开始比赛</button>
+                    <button type="button" class="btn btn-ghost" data-action="pk-leave">离开房间</button>
+                  </div>
+                  <p id="pk-room-hint" class="pk-room-hint">把房间码发给对手，房主准备好后点「开始比赛」。</p>
+                </div>
+                <div id="pk-history" class="pk-history" aria-live="polite"></div>
+              </section>
+
               <div id="spot-cards" class="spot-grid"></div>
+
               <div class="lobby-tip">
                 <span class="lobby-tip-mark">TIP</span>
                 <p>进入钓点后先点击画面锁定鼠标：移动鼠标环顾四周；<b>按住左键并挥动鼠标</b>蓄力，挥动幅度越大，落点越远，稀有鱼出现率越高。松开左键完成抛投。</p>
@@ -170,6 +205,21 @@
               <h2 id="spot-title">晨雾码头</h2>
             </div>
             <div id="spot-meta" class="room-meta"></div>
+          </div>
+
+          <div id="pk-hud" class="pk-hud is-hidden" aria-live="polite">
+            <div class="pk-hud-side pk-hud-a">
+              <span class="pk-hud-team">A 队</span>
+              <strong id="pk-hud-score-a">0</strong>
+            </div>
+            <div class="pk-hud-center">
+              <span id="pk-hud-timer" class="pk-hud-timer">30.0</span>
+              <span id="pk-hud-state" class="pk-hud-state">准备</span>
+            </div>
+            <div class="pk-hud-side pk-hud-b">
+              <strong id="pk-hud-score-b">0</strong>
+              <span class="pk-hud-team">B 队</span>
+            </div>
           </div>
 
           <div id="pointer-capture" class="pointer-capture" role="button" tabindex="0" aria-label="点击画面进入第一视角" data-action="lock-pointer">

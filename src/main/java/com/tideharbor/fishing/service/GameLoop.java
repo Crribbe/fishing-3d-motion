@@ -5,6 +5,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import com.tideharbor.fishing.config.FishingProperties;
+import com.tideharbor.fishing.pk.PkService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -21,11 +22,13 @@ public class GameLoop {
     private static final Logger log = LoggerFactory.getLogger(GameLoop.class);
 
     private final GameService gameService;
+    private final PkService pkService;
     private final FishingProperties properties;
     private ScheduledExecutorService scheduler;
 
-    public GameLoop(GameService gameService, FishingProperties properties) {
+    public GameLoop(GameService gameService, PkService pkService, FishingProperties properties) {
         this.gameService = gameService;
+        this.pkService = pkService;
         this.properties = properties;
     }
 
@@ -47,6 +50,11 @@ public class GameLoop {
         } catch (RuntimeException exception) {
             log.error("Unhandled failure in game loop", exception);
         }
+        try {
+            pkService.tick(System.currentTimeMillis());
+        } catch (RuntimeException exception) {
+            log.error("Unhandled failure in PK loop", exception);
+        }
     }
 
     @PreDestroy
@@ -56,4 +64,3 @@ public class GameLoop {
         }
     }
 }
-
