@@ -13,17 +13,18 @@
 - 编写 Demo：手柄数据实时传输到电脑并显示
 - 为游戏客户端（wjj）提供可接入的控制输入接口
 
-目标设备范围：**手机（Android / iPhone）、ESP32、Arduino**；联接方式需覆盖 **Wi-Fi + 蓝牙**。
+目标设备范围：**手机（Android 原生 App）、ESP32、Arduino**；联接方式需覆盖 **Wi-Fi + 蓝牙**。
+（iOS 原生 App 开发不在本项目范围内；网页版仍兼容 Android / iOS 浏览器，作为免安装备用控制器。）
 
 ## 2. 技术路线与分阶段计划
 
 | 阶段 | 内容 | 状态 | 交付物 |
 | :---: | :--- | :---: | :--- |
 | 1 | 手机 HTTPS 网页 → Wi-Fi WebSocket → PC 实时显示（联通攻坚） | ✅ 已完成 | `controller/mobile/web-controller/`、`controller/pc-receiver-demo/`、`protocol.md` v0.1 |
-| 2 | 姿态解算 + 钓鱼动作识别（抛竿 / 提竿 / 收线） | ✅ 已完成（规则 + ML 首版；ML 待用 App 数据重训） | PC 端算法模块、数据录制/回放、协议 v0.2（pose / event） |
-| 3 | 原生 App：先 Android（Kotlin）跑通，再加 iPhone（Swift） | ✅ Android 已跑通（真机联调）；iPhone 待做 | `controller/mobile/android/`、`controller/mobile/ios/` |
-| 4 | 对接 wjj 的 3D 钓鱼客户端（联调：甩手机 → 游戏抛竿） | 🔄 初版已跑通（v0.3，`frontend/e2e/controller.mjs` 通过） | [game-integration.md](./game-integration.md)、`frontend/src/controllerBridge.ts` |
-| 5 | 蓝牙 BLE 接入（手机 BLE 外设 ↔ PC `bleak`）+ ESP32 / Arduino 固件 | 🔄 手机 BLE 双模已实现（PC 端单测与蓝牙扫描验证通过；Android 待有 SDK 的机器构建 APK 并真机实测）；ESP32/Arduino 待硬件 | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3 |
+| 2 | 姿态解算 + 钓鱼动作识别（抛竿 / 提竿 / 收线） | ✅ 已完成（规则 + 1D-CNN 主检测器，2026-12-24 用 App 数据重训） | PC 端算法模块、数据录制/回放、协议 v0.2（pose / event） |
+| 3 | Android 原生 App（Kotlin）：Wi-Fi + 蓝牙 BLE 双模 | ✅ 已完成（Wi-Fi 真机联调通过；BLE 代码/单测/APK 构建通过，真机蓝牙待有蓝牙适配器的电脑实测） | `controller/mobile/android/` |
+| 4 | 对接 wjj 的 3D 钓鱼客户端（联调：甩手机 → 游戏抛竿） | ✅ 初版已跑通（v0.3，`frontend/e2e/controller.mjs` 通过） | [game-integration.md](./game-integration.md)、`frontend/src/controllerBridge.ts` |
+| 5 | 蓝牙 BLE 接入（Android BLE 外设 ↔ PC `bleak`）+ ESP32 / Arduino 固件 | 🔄 手机 BLE 双模已实现（编解码/会话管线单测 6/6、APK 构建通过；无蓝牙适配器的机器上 `--ble` 仅提示不开崩）；ESP32/Arduino 待硬件 | `ble_codec.py`、`ble_receiver.py`、`BlePeripheralController.kt`、`protocol.md` v0.3（§9） |
 
 **关键设计原则**：手机（及以后的开发板）只发**原始数据**，滤波 / 姿态解算 / 动作识别全部放在 PC 端 —— 这样算法可以离线调参、录制回放，ESP32 / Arduino 发同样的原始数据即可复用整套算法。
 
@@ -31,8 +32,8 @@
 
 | 决策点 | 结论 | 理由 |
 | :--- | :--- | :--- |
-| 手机端形态 | 先用 HTTPS 网页（Android + iPhone 通用），后补原生 App | 免开发者账号 / 免 Mac，一套代码覆盖双端；原生 App 留作增强（后台运行、蓝牙） |
-| 联接方式 | Wi-Fi 局域网 + WebSocket | 延迟低（~10–30ms）、浏览器原生支持、PC 一个服务同时托管页面与数据通道 |
+| 手机端形态 | 先用 HTTPS 网页（浏览器通用），后补 Android 原生 App（Wi-Fi + BLE 双模） | 网页免安装；原生 App 负责后台运行与蓝牙外设。**不做 iOS 原生 App** |
+| 联接方式 | Wi-Fi 局域网 + WebSocket；蓝牙 BLE（Android GATT 外设 ↔ PC `bleak`） | Wi-Fi 延迟低（~10–30ms）；BLE 免 Wi-Fi / 证书 / 系统配对，并可供 ESP32/Arduino 复用（协议 v0.3） |
 | 运算位置 | PC 端（Python） | 便于调参与回放；开发板可复用同一协议 |
 | 与游戏对接 | JSON over WebSocket（引擎无关） | Unity / Godot / Web / Python 均可接入 |
 
@@ -60,14 +61,14 @@
 | :--- | :--- |
 | 本周 | 阶段二完成：甩手机 → PC 检测出「抛竿」事件并显示 |
 | 客户端就绪后 | 阶段四：与 wjj 联调，体感抛竿进游戏 |
-| 期末前 | 阶段三 / 五：Android 原生 App、ESP32/Arduino + 蓝牙 |
+| 期末前 | 阶段五：ESP32/Arduino 固件（蓝牙 BLE 手机端已接入） |
 
 ## 5. 风险与对策
 
 | 风险 | 对策 |
 | :--- | :--- |
 | 浏览器只发 60 Hz 数据、不能后台 | 原生 App 阶段解决；动作识别对采样率要求不高（阈值法） |
-| iOS / Android 加速度符号约定差异 | 运行时校准：静置 1 秒估计重力方向与零偏 |
+| 不同设备加速度 / 角速度符号约定差异 | 运行时校准：静置 1 秒估计重力方向与零偏（姿态模块含 β 轴符号自检） |
 | 动作识别误触发（走路抖动、误碰） | 双相摆动结构 + 阈值裕度 + 冷却时间；真机数据回放调参 |
 | 校园网 AP 隔离 | PC 开移动热点 |
 | 与客户端技术栈不匹配 | 协议设计引擎无关（JSON over WebSocket） |
