@@ -1,6 +1,16 @@
-// app 模块：单 Activity + OkHttp WebSocket + SensorManager
+// app 模块：单 Activity + OkHttp WebSocket + SensorManager + WebView（展示模式）
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+// release 签名信息放在本地 keystore.properties（已在 .gitignore 中忽略，不入库）
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -11,13 +21,27 @@ android {
         applicationId = "com.tideharbor.controller"
         minSdk = 26          // Android 8.0+：传感器帧率 API / 现代 WebSocket 均可用
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.0.0"
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            create("release") {
+                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }

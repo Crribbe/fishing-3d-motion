@@ -1,7 +1,10 @@
 package com.tideharbor.controller
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
@@ -12,11 +15,19 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -26,6 +37,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.net.URI
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -62,6 +74,16 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
     private lateinit var btnReelStop: Button
     private lateinit var tvStatus: TextView
     private lateinit var tvReadout: TextView
+    private lateinit var scrollController: ScrollView
+    private lateinit var btnEnterGame: Button
+    private lateinit var gameOverlay: LinearLayout
+    private lateinit var etGameUrl: EditText
+    private lateinit var btnGameLoad: Button
+    private lateinit var btnGameExit: Button
+    private lateinit var webView: WebView
+
+    // ---------- 展示模式（同一 APK 内的全屏 WebView 游戏画面） ----------
+    @Volatile private var gameActive = false
 
     // ---------- 传输模式 ----------
     @Volatile private var mode = TransportMode.WIFI
@@ -133,6 +155,13 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
         btnReelStop = findViewById(R.id.btnReelStop)
         tvStatus = findViewById(R.id.tvStatus)
         tvReadout = findViewById(R.id.tvReadout)
+        scrollController = findViewById(R.id.scrollController)
+        btnEnterGame = findViewById(R.id.btnEnterGame)
+        gameOverlay = findViewById(R.id.gameOverlay)
+        etGameUrl = findViewById(R.id.etGameUrl)
+        btnGameLoad = findViewById(R.id.btnGameLoad)
+        btnGameExit = findViewById(R.id.btnGameExit)
+        webView = findViewById(R.id.webView)
 
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as SensorManager
         hasGyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
@@ -140,6 +169,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
 
         val prefs = getSharedPreferences("controller", MODE_PRIVATE)
         etUrl.setText(prefs.getString("url", ""))
+        etGameUrl.setText(prefs.getString("game_url", ""))
+        configureWebView()
+        btnEnterGame.setOnClickListener { enterGameView() }
+        btnGameLoad.setOnClickListener { loadGameUrl(etGameUrl.text.toString()) }
+        btnGameExit.setOnClickListener { exitGameView() }
+        // 游戏画面显示时，返回键先退出游戏画面回到手柄页
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (gameActive) {
+                    exitGameView()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
         mode = if (prefs.getString("mode", "wifi") == "ble") TransportMode.BLE else TransportMode.WIFI
         if (mode == TransportMode.BLE) {
             rbBle.isChecked = true
@@ -170,7 +215,88 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
         }
         bleController.stop()
         cleanup("已退出")
+        webView.stopLoading()
+        webView.loadUrl("about:blank")
+        webView.destroy()
         super.onDestroy()
+    }
+
+    // ------------------------------------------------------------------ 展示模式（WebView 游戏画面）
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true   // 登录 token / 设置存在 localStorage
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            cacheMode = WebSettings.LOAD_DEFAULT
+        }
+        webView.webViewClient = WebViewClient()
+        webView.webChromeClient = WebChromeClient()
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+            WebView.setWebContentsDebuggingEnabled(true)
+        }
+    }
+
+    /**
+     * 由手柄 Wi-Fi 地址推导游戏页面地址：
+     *   ws(s)://<PC-IP>:8443/ws?role=phone → http://<PC-IP>:8080/?controller=<scheme>://<PC-IP>:<port>/ws
+     * 游戏页的 controllerBridge 看到 ?controller= 后会自动连回 PC 控制器服务的 ws?role=game 通道。
+     */
+    private fun deriveGameUrl(controllerUrl: String): String? {
+        if (controllerUrl.isBlank()) return null
+        val uri = try {
+            URI(controllerUrl.trim())
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "ws" && scheme != "wss") return null
+        val host = uri.host ?: return null
+        val port = if (uri.port > 0) uri.port else 8443
+        return "http://$host:8080/?controller=$scheme://$host:$port/ws"
+    }
+
+    private fun enterGameView() {
+        val derived = deriveGameUrl(etUrl.text.toString())
+        val url = derived ?: etGameUrl.text.toString().trim()
+        if (url.isNotEmpty()) {
+            etGameUrl.setText(url)
+            getSharedPreferences("controller", MODE_PRIVATE).edit().putString("game_url", url).apply()
+        }
+        gameActive = true
+        scrollController.visibility = View.GONE
+        gameOverlay.visibility = View.VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        webView.onResume()
+        if (url.isNotEmpty()) {
+            webView.loadUrl(url)
+        } else {
+            webView.loadUrl("about:blank")
+            Toast.makeText(this, "请先填写手柄 Wi-Fi 地址，或在上方输入游戏地址后点「加载」", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun exitGameView() {
+        if (!gameActive) return
+        gameActive = false
+        webView.onPause()
+        webView.loadUrl("about:blank")
+        gameOverlay.visibility = View.GONE
+        scrollController.visibility = View.VISIBLE
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (!running) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun loadGameUrl(raw: String) {
+        val url = raw.trim()
+        if (url.isEmpty()) return
+        val normalized = if (url.startsWith("http://") || url.startsWith("https://")) url else "http://$url"
+        etGameUrl.setText(normalized)
+        getSharedPreferences("controller", MODE_PRIVATE).edit().putString("game_url", normalized).apply()
+        webView.loadUrl(normalized)
     }
 
     // ------------------------------------------------------------------ 模式与 UI
@@ -287,7 +413,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
         stopTimers()
         runOnUiThread {
             sensorManager.unregisterListener(this)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!gameActive) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             tvStatus.text = reason
             setModeToggleEnabled(true)
             applyModeUi()
@@ -378,7 +504,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener, BlePeripheralCont
             .put("device", deviceName)
             .put(
                 "ua",
-                "FishingController-Android/0.2.0 ($transport; ${Build.MANUFACTURER} ${Build.MODEL}, SDK ${Build.VERSION.SDK_INT})"
+                "FishingController-Android/1.0.0 ($transport; ${Build.MANUFACTURER} ${Build.MODEL}, SDK ${Build.VERSION.SDK_INT})"
             )
     }
 

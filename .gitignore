@@ -105,8 +105,9 @@ pnpm-debug.log*
 recordings*/
 # 阈值扫描生成的参数覆盖文件（调参结果如需固化，人工复制进 config.py）
 controller/pc-receiver-demo/gesture/config.json
-# Android 原生手柄 App：本机 SDK 路径 / Kotlin 增量缓存 / 打包产物
+# Android 原生手柄 App：本机 SDK 路径 / release 签名配置 / Kotlin 增量缓存 / 打包产物
 controller/mobile/android/local.properties
+controller/mobile/android/keystore.properties
 .kotlin/
 captures/
 *.apk
