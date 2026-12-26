@@ -1,8 +1,8 @@
 # Android 原生体感手柄 App 设计（阶段三）
 
 > 负责人：xyh ｜ 模块：`controller/mobile/android/`
-> 状态：v0.2 已实现（Wi-Fi WebSocket + 蓝牙 BLE 双模；BLE 协议见 [protocol.md](./protocol.md) §9）
-> 关联文档：[protocol.md](./protocol.md) · [hardware-link-design.md](./hardware-link-design.md) · [App README](../../controller/mobile/android/README.md)
+> 状态：v0.3 已实现（Wi-Fi WebSocket + 蓝牙 BLE 双模 + WebView 一体展示模式；BLE 协议见 [protocol.md](./protocol.md) §9）
+> 关联文档：[protocol.md](./protocol.md) · [hardware-link-design.md](./hardware-link-design.md) · [App README](../../controller/mobile/android/README.md) · [演示手册](./demo-guide.md)
 
 ## 1. 目标
 
@@ -10,6 +10,7 @@
 
 - 摆脱浏览器限制：传感器权限、采样频率、后台运行在各浏览器上限制各不相同；
 - **蓝牙（BLE）**：App 作为 BLE 外设（GATT Server）直连 PC，免 Wi-Fi / 证书 / 系统配对；
+- **展示模式（v0.3）**：同一 App 内用全屏 WebView 加载 PC 上的游戏页面，一个 APK 同时承担游戏画面与体感手柄，便于成果演示；
 - 最终形态是给「潮汐渔港」3D 游戏的体感控制器。
 
 **架构决策：App 是「哑终端」。** 所有姿态解算、手势识别（规则 + ML）、参数配置都留在 PC 端。
@@ -102,8 +103,26 @@ onClosed / onFailure ───────►  cleanup()：停定时器、注销
 > 2. `build/` 放在 OneDrive 同步目录里时，偶发 `Unable to delete directory ... app\build\intermediates\...`（文件被同步/索引占用），删掉 `app/build` 重跑即可。
 > 3. 2026 版 Android 命令行工具换了新包 ID（`platforms/android-37.0`、`build-tools/36.0.0`，用 `/` 而非 `;`）。
 
-## 6. 后续计划
+## 6. 展示模式（v0.3，2026-12-24）
+
+**目标**：把「游戏画面 + 手柄」装进一个 APK，做成可直接演示的成果（游戏前端零改动）。
+
+- **单 Activity 切换**：根布局 `FrameLayout` 下是手柄页 `ScrollView` 与全屏游戏覆盖层（顶部工具条 + `WebView`）。
+  点「进入游戏画面（体感展示）」→ 隐藏手柄页、显示覆盖层并切横屏（`SCREEN_ORIENTATION_SENSOR_LANDSCAPE`）。
+  Manifest 给 Activity 加 `configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"`，切横屏**不重建 Activity**，传感器注册 / WebSocket / BLE 连接保持不断。
+- **游戏地址自动推导**：从手柄 Wi-Fi 地址 `ws(s)://<PC-IP>:8443/ws?role=phone` 推导
+  `http://<PC-IP>:8080/?controller=<scheme>://<PC-IP>:<port>/ws`，游戏页 `controllerBridge` 据此连 `ws?role=game`；
+  顶部工具条可手改地址并「加载」（地址存入 SharedPreferences），「返回手柄」或系统返回键退出。
+- **WebView 配置**：JS / DOM Storage / database / mixed content 全开；`network_security_config` 已允许明文 http/ws（演示走 `server.py --no-ssl`，免证书），并信任用户 CA（如需 wss）。
+- **玩法链路**：WebView 不支持 Pointer Lock → 游戏自动进「兼容模式」；甩手机 → 原生采集 → PC 识别 → `event` → `CAST / STRIKE / REEL_START / REEL_STOP`。
+  触屏可完成登录、大厅、PK 房间操作；WASD 走动与鼠标环顾不可用（站在默认钓位即可演示）。
+- **交付包装**：应用名「潮汐渔港」、图标（由 `tide-harbor-icon.png` 生成 mipmap）、`versionName 1.0.0`；
+  本地 `keystore.properties` + `keystore/tideharbor-release.jks`（gitignore，不入库）签 release APK；
+  PC 端 `controller/start-demo.cmd` 一键启动控制器服务 + 游戏后端 + 大屏页面。详见 [demo-guide.md](./demo-guide.md)。
+
+## 7. 后续计划
 
 1. **Foreground Service**：切后台/锁屏也能采集（需要 `FOREGROUND_SERVICE` + 通知渠道），为真实游戏场景做准备；
 2. **BLE 传输层**（✅ 已实现，2026-12-24）：`BlePeripheralController.kt`（GATT Server，20B 二进制 IMU 帧 + NDJSON 控制通道）+ PC `ble_receiver.py`（bleak）；协议见 [protocol.md](./protocol.md) §9；
-3. **校准/打点 UI 优化**：大按钮、震动反馈（`Vibrator`）、事件日志列表。
+3. **展示模式**（✅ 已实现，2026-12-24）：见 §6；
+4. **校准/打点 UI 优化**：大按钮、震动反馈（`Vibrator`）、事件日志列表。

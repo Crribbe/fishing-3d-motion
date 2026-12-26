@@ -1,135 +1,220 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- 根布局：手柄页（ScrollView）+ 全屏游戏画面覆盖层（WebView）。
+     两页在同一个 Activity 内切换，传感器采集 / WebSocket / BLE 连接不会中断。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:fillViewport="true">
+    android:layout_height="match_parent">
 
-    <LinearLayout
+    <ScrollView
+        android:id="@+id/scrollController"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="match_parent"
+        android:fillViewport="true">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="16dp">
+
+            <!-- 传输模式切换：Wi-Fi WebSocket / 蓝牙 BLE 外设 -->
+            <RadioGroup
+                android:id="@+id/rgMode"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:orientation="horizontal">
+
+                <RadioButton
+                    android:id="@+id/rbWifi"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:checked="true"
+                    android:text="Wi-Fi (WebSocket)" />
+
+                <RadioButton
+                    android:id="@+id/rbBle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="蓝牙 (BLE)" />
+            </RadioGroup>
+
+            <!-- Wi-Fi 模式：PC 端地址，与网页版相同 wss://<PC-IP>:8443/ws?role=phone -->
+            <EditText
+                android:id="@+id/etUrl"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="wss://192.168.x.x:8443/ws?role=phone"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:singleLine="true" />
+
+            <!-- BLE 模式提示：免配对、免 Wi-Fi / 证书 -->
+            <TextView
+                android:id="@+id/tvBleHint"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingBottom="6dp"
+                android:text="BLE 外设模式：免系统配对、免 Wi-Fi。PC 端运行 python server.py --ble 后将自动发现并连接本机。"
+                android:textSize="12sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnConnect"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="连接" />
+
+            <TextView
+                android:id="@+id/tvStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="6dp"
+                android:text="未连接"
+                android:textSize="14sp" />
+
+            <!-- 展示模式入口：切到全屏 WebView 游戏画面（同一 APK 里当手柄 + 玩游戏） -->
+            <Button
+                android:id="@+id/btnEnterGame"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="#0F5F79"
+                android:text="进入游戏画面（体感展示）" />
+
+            <!-- 实时读数：加速度 / 角速度 / 朝向 / 采样率 / RTT / 已发 -->
+            <TextView
+                android:id="@+id/tvReadout"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:fontFamily="monospace"
+                android:text="—"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnCalibrate"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="校准（竖直握竿静止 3 秒）" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnCast"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="抛竿" />
+
+                <Button
+                    android:id="@+id/btnLift"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="提竿" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <Button
+                    android:id="@+id/btnReelStart"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="收线起" />
+
+                <Button
+                    android:id="@+id/btnReelStop"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="收线停" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="支持 Wi-Fi（协议 v0.2）与蓝牙 BLE（协议 v0.3，20B 二进制 IMU 帧 + NDJSON 控制通道）。打点按钮仅在 PC 端 --record 录制时写入 labels.csv。"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- 全屏游戏画面覆盖层：默认隐藏；进入后横屏显示 -->
+    <LinearLayout
+        android:id="@+id/gameOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#000000"
         android:orientation="vertical"
-        android:padding="16dp">
+        android:visibility="gone">
 
-        <!-- 传输模式切换：Wi-Fi WebSocket / 蓝牙 BLE 外设 -->
-        <RadioGroup
-            android:id="@+id/rgMode"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:orientation="horizontal">
-
-            <RadioButton
-                android:id="@+id/rbWifi"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:checked="true"
-                android:text="Wi-Fi (WebSocket)" />
-
-            <RadioButton
-                android:id="@+id/rbBle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="蓝牙 (BLE)" />
-        </RadioGroup>
-
-        <!-- Wi-Fi 模式：PC 端地址，与网页版相同 wss://<PC-IP>:8443/ws?role=phone -->
-        <EditText
-            android:id="@+id/etUrl"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:hint="wss://192.168.x.x:8443/ws?role=phone"
-            android:importantForAutofill="no"
-            android:inputType="textUri"
-            android:singleLine="true" />
-
-        <!-- BLE 模式提示：免配对、免 Wi-Fi / 证书 -->
-        <TextView
-            android:id="@+id/tvBleHint"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingBottom="6dp"
-            android:text="BLE 外设模式：免系统配对、免 Wi-Fi。PC 端运行 python server.py --ble 后将自动发现并连接本机。"
-            android:textSize="12sp"
-            android:visibility="gone" />
-
-        <Button
-            android:id="@+id/btnConnect"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="连接" />
-
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingTop="6dp"
-            android:text="未连接"
-            android:textSize="14sp" />
-
-        <!-- 实时读数：加速度 / 角速度 / 朝向 / 采样率 / RTT / 已发 -->
-        <TextView
-            android:id="@+id/tvReadout"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:fontFamily="monospace"
-            android:text="—"
-            android:textSize="13sp" />
-
-        <Button
-            android:id="@+id/btnCalibrate"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="校准（竖直握竿静止 3 秒）" />
-
+        <!-- 顶部细工具条：可改游戏地址、重新加载、返回手柄页 -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal">
+            android:background="#E60B2A36"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingLeft="6dp"
+            android:paddingTop="2dp"
+            android:paddingRight="6dp"
+            android:paddingBottom="2dp">
 
-            <Button
-                android:id="@+id/btnCast"
+            <EditText
+                android:id="@+id/etGameUrl"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="抛竿" />
+                android:hint="http://192.168.x.x:8080/?controller=ws://192.168.x.x:8443/ws"
+                android:importantForAutofill="no"
+                android:inputType="textUri"
+                android:singleLine="true"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#80FFFFFF"
+                android:textSize="11sp" />
 
             <Button
-                android:id="@+id/btnLift"
-                android:layout_width="0dp"
+                android:id="@+id/btnGameLoad"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="提竿" />
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="12dp"
+                android:paddingTop="4dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="4dp"
+                android:text="加载"
+                android:textSize="12sp" />
+
+            <Button
+                android:id="@+id/btnGameExit"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingLeft="12dp"
+                android:paddingTop="4dp"
+                android:paddingRight="12dp"
+                android:paddingBottom="4dp"
+                android:text="返回手柄"
+                android:textSize="12sp" />
         </LinearLayout>
 
-        <LinearLayout
+        <WebView
+            android:id="@+id/webView"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnReelStart"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="收线起" />
-
-            <Button
-                android:id="@+id/btnReelStop"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="收线停" />
-        </LinearLayout>
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="支持 Wi-Fi（协议 v0.2）与蓝牙 BLE（协议 v0.3，20B 二进制 IMU 帧 + NDJSON 控制通道）。打点按钮仅在 PC 端 --record 录制时写入 labels.csv。"
-            android:textSize="12sp" />
+            android:layout_height="0dp"
+            android:layout_weight="1" />
     </LinearLayout>
-</ScrollView>
+</FrameLayout>
