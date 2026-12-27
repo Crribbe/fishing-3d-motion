@@ -18,6 +18,8 @@ import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import android.os.SystemClock
 import org.json.JSONObject
@@ -126,12 +128,14 @@ class BlePeripheralController(
     }
 
     private val lock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
     private var sensorChar: BluetoothGattCharacteristic? = null
     private var controlTxChar: BluetoothGattCharacteristic? = null
 
     @Volatile private var started = false
+    @Volatile private var serviceAdded = false
     @Volatile private var connectedDevice: BluetoothDevice? = null
     @Volatile private var sensorSubscribed = false
     @Volatile private var controlSubscribed = false
@@ -231,6 +235,7 @@ class BlePeripheralController(
         sensorChar = sChar
         controlTxChar = cTxChar
         started = true
+        serviceAdded = false
         mtuSize = 23
         resetLinkBuffers()
 
@@ -255,13 +260,18 @@ class BlePeripheralController(
         advData = data
         advScanResponse = scanResp
 
-        if (!startAdvertising()) {
-            stop()
-            listener.onBleFatalError("启动 BLE 广播失败")
-            return false
+        // 不在 addService 后立刻广播：等 onServiceAdded 确认特征值已注册再广播，
+        // 避免 PC 第一时间连上却做服务发现看不到传感器特征值（首连偶发失败）。
+        if (serviceAdded) {
+            if (!startAdvertising()) {
+                stop()
+                listener.onBleFatalError("启动 BLE 广播失败")
+                return false
+            }
+            listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+        } else {
+            listener.onBleStatus("BLE 正在启动 GATT 服务…")
         }
-
-        listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
         return true
     }
 
@@ -282,6 +292,7 @@ class BlePeripheralController(
     fun stop() {
         val wasStreaming = isStreaming
         started = false
+        serviceAdded = false
         sensorSubscribed = false
         controlSubscribed = false
         val device = connectedDevice
@@ -289,6 +300,7 @@ class BlePeripheralController(
         advSettings = null
         advData = null
         advScanResponse = null
+        mainHandler.removeCallbacksAndMessages(null)
         resetLinkBuffers()
 
         try {
@@ -445,10 +457,19 @@ class BlePeripheralController(
         override fun onStartFailure(errorCode: Int) {
             if (!started) return
             if (errorCode == ADVERTISE_FAILED_ALREADY_STARTED) {
-                // 广播仍在运行（例如断连后重新广播时旧广播尚未停止）：视为成功
-                if (connectedDevice == null) {
-                    listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+                // 旧广播尚未完全停止：先显式停掉它，延时重新注册一个干净的广播；
+                // 直接当作成功会留下旧广播句柄，系统随后回收它后手机就搜不到了。
+                try {
+                    advertiser?.stopAdvertising(this)
+                } catch (_: Exception) {
                 }
+                mainHandler.postDelayed({
+                    if (started && connectedDevice == null) {
+                        if (startAdvertising()) {
+                            listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+                        }
+                    }
+                }, 250L)
                 return
             }
             val detail = when (errorCode) {
@@ -462,7 +483,43 @@ class BlePeripheralController(
         }
     }
 
+    /** 断连后重启广播：先停旧广播，延时再注册新的，等待 PC 重连。 */
+    private fun restartAdvertising() {
+        try {
+            advertiser?.stopAdvertising(advertiseCallback)
+        } catch (_: Exception) {
+        }
+        mainHandler.postDelayed({
+            if (started && connectedDevice == null) {
+                if (startAdvertising()) {
+                    listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+                } else {
+                    listener.onBleStatus("BLE 广播重启失败，请点「停止 BLE」后重新开启")
+                }
+            }
+        }, 250L)
+    }
+
     private val gattCallback = object : BluetoothGattServerCallback() {
+        override fun onServiceAdded(status: Int, service: BluetoothGattService) {
+            if (service.uuid != SERVICE_UUID) return
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                if (started) {
+                    stop()
+                    listener.onBleFatalError("注册 BLE GATT 服务失败（状态码 $status）")
+                }
+                return
+            }
+            serviceAdded = true
+            if (started && connectedDevice == null) {
+                if (startAdvertising()) {
+                    listener.onBleStatus("BLE 广播中 · 等待 PC 连接（python server.py --ble）…")
+                } else {
+                    listener.onBleStatus("BLE 广播启动失败，请重试")
+                }
+            }
+        }
+
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (!started) return
             when (newState) {
@@ -472,6 +529,11 @@ class BlePeripheralController(
                     controlSubscribed = false
                     mtuSize = 23
                     resetLinkBuffers()
+                    // 连接建立后显式停掉广播，保证断连重启时不会遇到旧广播残留
+                    try {
+                        advertiser?.stopAdvertising(advertiseCallback)
+                    } catch (_: Exception) {
+                    }
                     listener.onBleStatus("BLE 已连接 PC（${device.address}），等待订阅特征值…")
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
@@ -486,7 +548,7 @@ class BlePeripheralController(
                         }
                         if (started) {
                             // Android 在连接建立后通常会停止广播：断连后重启广播，等 PC 自动重连
-                            startAdvertising()
+                            restartAdvertising()
                             listener.onBleStatus("PC 已断开 · BLE 广播中，等待重新连接…")
                         }
                     }
