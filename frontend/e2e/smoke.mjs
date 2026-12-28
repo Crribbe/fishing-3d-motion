@@ -532,6 +532,12 @@ async function main() {
     await registerAccount(alice, aliceName);
     assert((await alice.locator('#stat-coins').innerText()).trim() === '60', 'Alice starts with 60 coins');
     assert((await alice.locator('#stat-catches').innerText()).trim() === '0', 'Alice starts with zero catches');
+    const soundState = await alice.evaluate(() => window.__tideHarbor.getSoundState());
+    assert(soundState.ready === true, 'the WebAudio engine starts after the first click');
+    await alice.locator('#btn-sound').click();
+    assert((await alice.evaluate(() => window.__tideHarbor.getSoundState().muted)) === true, 'the topbar sound button mutes the game');
+    await alice.locator('#btn-sound').click();
+    assert((await alice.evaluate(() => window.__tideHarbor.getSoundState().muted)) === false, 'the sound button unmutes again');
     assert(await alice.locator('#room-sidebar').count() === 0 && await alice.locator('#tide-widget').count() === 0 && await alice.locator('#chat-input').count() === 0,
       'no live room, shared tide meter or chat UI exists in V0.2');
 
@@ -606,6 +612,8 @@ async function main() {
       assertFish: true,
     });
     assert(Boolean(firstCatch?.fishName), `Alice catches her first fish in first person (${firstCatch?.fishName}, ${firstCatch?.castInfo})`);
+    const artKind = await alice.locator('.catch-art').evaluate((element) => (element.querySelector('.catch-photo') ? 'photo' : 'svg'));
+    console.log(`  · catch artwork: ${artKind}`);
     assert(/^远投 \d+(\.\d+)? 米 · 远投稀有加成 \+\d+%$/.test(firstCatch.castInfo), 'the catch dialog reports cast distance and ranged rarity bonus');
     assert((await alice.locator('#stat-catches').innerText()).trim() === '1', 'header catch total updates to 1');
     assert(firstCatch.lastCast.powerPermille >= 420 && firstCatch.lastCast.powerPermille <= 620, `a medium mouse swing yields a medium power (${firstCatch.lastCast.powerPermille}‰)`);

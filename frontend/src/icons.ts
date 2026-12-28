@@ -23,6 +23,7 @@ export const ICON = {
   compass: `<svg ${base}><circle cx="12" cy="12" r="9"/><path d="m15.7 8.3-2.2 5.2-5.2 2.2 2.2-5.2 5.2-2.2Z"/></svg>`,
   shield: `<svg ${base}><path d="M12 3 4.8 6v5.3c0 4.3 2.8 7.7 7.2 9.7 4.4-2 7.2-5.4 7.2-9.7V6L12 3Z"/><path d="m8.8 12 2.2 2.2 4.2-4.4"/></svg>`,
   volumeOff: `<svg ${base}><path d="M4 9.5h3.1L11 6v12l-3.9-3.5H4v-5ZM15.5 9.2l5 5.6M20.5 9.2l-5 5.6"/></svg>`,
+  volumeOn: `<svg ${base}><path d="M4 9.5h3.1L11 6v12l-3.9-3.5H4v-5Z"/><path d="M14.6 8.6a4.8 4.8 0 0 1 0 6.8M17.4 6a8.5 8.5 0 0 1 0 12"/></svg>`,
   gamepad: `<svg ${base}><rect x="2.8" y="7" width="18.4" height="10.5" rx="4.5"/><path d="M7.5 10.5v3.5M5.8 12.2h3.5"/><circle cx="15.4" cy="11.2" r=".85" fill="currentColor" stroke="none"/><circle cx="17.6" cy="13.2" r=".85" fill="currentColor" stroke="none"/></svg>`,
 } as const;
 
@@ -31,4 +32,3 @@ export type IconName = keyof typeof ICON;
 export function icon(name: IconName, className = ''): string {
   return `<span class="icon ${className}" data-icon-name="${name}">${ICON[name]}</span>`;
 }
-

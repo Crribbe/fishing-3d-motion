@@ -1,6 +1,7 @@
 import './styles.css';
 import { HarborScene } from './scene';
 import { ICON, icon, type IconName } from './icons';
+import { audio } from './audio';
 import {
   ControllerBridge,
   controllerUrlFromQuery,
@@ -537,6 +538,80 @@ function hydrateStaticIcons(): void {
   });
 }
 
+// ---------------------------------------------------------------------------
+// Sound: one WebAudio manager, BGM in the lobby, waves in a spot, SFX elsewhere
+// ---------------------------------------------------------------------------
+
+let audioUnlockInstalled = false;
+
+function startLobbyMusic(): void {
+  if (!audio.isReady) {
+    return;
+  }
+  void audio.startLoop('music', 'bgm.mp3', { group: 'music', volume: 0.9, fadeMs: 1600 });
+}
+
+function stopLobbyMusic(): void {
+  audio.stopLoop('music', 700);
+}
+
+function startOceanAmbience(): void {
+  if (!audio.isReady) {
+    return;
+  }
+  void audio.startLoop('ocean', 'ocean.mp3', { group: 'ambient', volume: 0.75, fadeMs: 1200 });
+}
+
+function stopOceanAmbience(): void {
+  audio.stopLoop('ocean', 700);
+}
+
+function updateSoundButton(): void {
+  const button = document.getElementById('btn-sound');
+  if (!button) {
+    return;
+  }
+  const muted = audio.isMuted;
+  button.setAttribute('aria-pressed', String(!muted));
+  button.setAttribute('title', muted ? '声音已关闭，点击开启' : '声音开关');
+  const iconElement = button.querySelector<HTMLElement>('.icon');
+  if (iconElement) {
+    iconElement.innerHTML = muted ? ICON.volumeOff : ICON.volumeOn;
+  }
+}
+
+function installAudioUnlock(): void {
+  if (audioUnlockInstalled) {
+    return;
+  }
+  audioUnlockInstalled = true;
+  const unlock = (): void => {
+    void audio.unlock().then(() => {
+      updateSoundButton();
+      if (state.player && !state.spotId) {
+        startLobbyMusic();
+      }
+    });
+    window.removeEventListener('pointerdown', unlock);
+    window.removeEventListener('keydown', unlock);
+  };
+  window.addEventListener('pointerdown', unlock);
+  window.addEventListener('keydown', unlock);
+  byId('btn-sound').addEventListener('click', () => {
+    const muted = audio.toggleMuted();
+    updateSoundButton();
+    if (!muted) {
+      void audio.unlock().then(() => {
+        audio.ui('toggle-1.ogg');
+        if (state.player && !state.spotId) {
+          startLobbyMusic();
+        }
+      });
+    }
+  });
+  updateSoundButton();
+}
+
 function anglerGearText(angler: AnglerSummary): string {
   return [itemById(angler.rodId)?.name, itemById(angler.lineId)?.name, itemById(angler.baitId)?.name]
     .filter(Boolean)
@@ -883,6 +958,8 @@ function resetToAuth(message = ''): void {
 
 async function handleLogout(): Promise<void> {
   const token = state.token;
+  stopOceanAmbience();
+  stopLobbyMusic();
   scene.exitPointerLock();
   socket.disconnect();
   state.playTimeRunning = false;
@@ -1113,6 +1190,8 @@ function showLobbyView(): void {
   updatePointerOverlay();
   renderPkArena();
   void refreshPkHistory();
+  stopOceanAmbience();
+  startLobbyMusic();
 }
 
 function enterSpot(spotId: string): void {
@@ -1136,6 +1215,8 @@ function enterSpot(spotId: string): void {
   byId('lobby-view').classList.add('is-hidden');
   byId('spot-view').classList.remove('is-hidden');
   document.body.dataset.view = 'spot';
+  stopLobbyMusic();
+  startOceanAmbience();
   byId('spot-banner').style.setProperty('--spot-accent', spot.accentColor);
   setText(byId('spot-kicker'), spot.englishName);
   setText(byId('spot-title'), spot.name);
@@ -1468,6 +1549,7 @@ function startHold(fromController = false): void {
     return;
   }
   state.holding = true;
+  void audio.play('click-2.ogg', { group: 'game', volume: 0.5 });
   socket.send({ type: 'REEL_START' });
   scene.setReeling(true);
   updateFightUi();
@@ -1530,6 +1612,7 @@ function finishSwingGesture(): void {
   state.lastCast = lastCast;
   state.pendingAction = 'CAST';
   updateGestureHud();
+  void audio.play('cast-whoosh.mp3', { group: 'game', volume: 0.85 });
   if (!socket.send({ type: 'CAST', spotId: state.spotId, powerPermille })) {
     state.pendingAction = null;
     state.lastCast = null;
@@ -1646,19 +1729,35 @@ function fishArtSvg(color: string, name: string): string {
   </svg>`;
 }
 
+/** Fish species that have a painted reference illustration under public/assets/images/fish. */
+const FISH_PHOTOS = new Set([
+  'crucian', 'green_bass', 'orange_carp', 'amber_koi', 'star_koi', 'silver_king',
+  'bluefin_tuna', 'ghost_cod', 'moon_eel', 'emerald_parrot', 'blue_grouper', 'coral_giant',
+]);
+
+function fishPhotoHtml(fishId: string, name: string, color: string): string {
+  if (!FISH_PHOTOS.has(fishId)) {
+    return fishArtSvg(color, name);
+  }
+  const base = import.meta.env.BASE_URL || '/';
+  const prefix = base.endsWith('/') ? base : `${base}/`;
+  return `<img class="catch-photo" src="${prefix}assets/images/fish/${fishId}.webp" alt="${esc(name)} 的参考插画" loading="lazy" decoding="async" />`;
+}
+
 function catchModalHtml(result: CaughtMessage): string {
   const info = rarityInfo(result.fish.rarity);
   const glow = hexToRgba(info.color, 0.22);
   const subtitle = result.personalBest
     ? '刷新了你的最大渔获纪录。这条鱼，会记得今天。'
     : '稳稳收入鱼篓。下一竿，也许可以再甩远一点。';
+  const art = fishPhotoHtml(result.fish.fishId, result.fish.name, info.color);
   return `<div class="modal-backdrop" data-action="modal-backdrop">
     <section class="modal-panel catch-modal" role="dialog" aria-modal="true" aria-labelledby="modal-title" style="--rarity-color:${esc(info.color)};--rarity-glow:${glow}">
       <div class="catch-topline">
         <span class="eyebrow">${result.personalBest ? 'NEW RECORD · 新纪录' : 'CATCH OF THE DAY · 今日渔获'}</span>
         <button class="icon-btn" type="button" data-action="close-modal" aria-label="关闭渔获弹窗">${icon('close')}</button>
       </div>
-      <div class="catch-art">${fishArtSvg(info.color, result.fish.name)}</div>
+      <div class="catch-art${FISH_PHOTOS.has(result.fish.fishId) ? ' has-photo' : ''}">${art}</div>
       <span class="catch-rarity">${esc(info.label)} · ${esc(RARITY_EN[result.fish.rarity] ?? result.fish.rarity)}</span>
       <div class="catch-cast">${icon('sparkles')}远投 ${result.castDistanceMeters.toFixed(1)} 米 · 远投稀有加成 +${Math.round(result.castRarityBonus * 100)}%</div>
       <h2 id="modal-title" class="catch-name">${esc(result.fish.name)}</h2>
@@ -1878,6 +1977,7 @@ function handlePrivateState(message: Incoming): void {
     state.castEndsAtMs = 0;
     state.pendingAction = null;
     state.holding = false;
+    void audio.play('bubbles.ogg', { group: 'game', volume: 0.75, offset: 0.2, duration: 1.1 });
     scene.setFishingPhase('bite');
     renderHudPhase();
   }
@@ -1916,6 +2016,7 @@ function handleFightTick(message: Incoming): void {
 
 function handleCaught(message: Incoming): void {
   const result = message as unknown as CaughtMessage;
+  void audio.play('success.mp3', { group: 'game', volume: 0.9 });
   state.pendingAction = null;
   state.holding = false;
   state.fighting = null;
@@ -1959,6 +2060,7 @@ function handleCaught(message: Incoming): void {
 }
 
 function handleEscaped(message: Incoming): void {
+  void audio.play('toggle-2.ogg', { group: 'game', volume: 0.7 });
   state.pendingAction = null;
   state.holding = false;
   state.fighting = null;
@@ -2403,6 +2505,9 @@ function handleDocumentClick(event: MouseEvent): void {
     return;
   }
   const action = element.dataset.action;
+  if (action !== 'modal-backdrop') {
+    audio.ui('click-1.ogg');
+  }
   if (action === 'modal-backdrop') {
     if (event.target === element) {
       closeModal();
@@ -2587,6 +2692,13 @@ function handleKeyup(event: KeyboardEvent): void {
 }
 
 function bindEvents(): void {
+  installAudioUnlock();
+  document.addEventListener('mouseover', (event) => {
+    const target = event.target;
+    if (target instanceof Element && target.closest('.btn, .spot-card, .pk-mode')) {
+      audio.ui('hover-1.ogg');
+    }
+  });
   byId<HTMLFormElement>('auth-form').addEventListener('submit', (event) => {
     void handleAuthSubmit(event);
   });
@@ -2904,6 +3016,7 @@ function exposeTestApi(): void {
   const debugApi = {
     getViewAngles: () => scene.getViewAngles(),
     getSceneState: () => scene.getDebugState(),
+    getSoundState: () => ({ ready: audio.isReady, muted: audio.isMuted }),
     getFishingState: () => ({
       spotId: state.spotId,
       phase: state.phase,
@@ -2963,6 +3076,12 @@ function boot(): void {
     socket.connect(savedToken);
   }
   window.setInterval(tickUi, 100);
+  // Let the first frame paint, then fade the loading art away.
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      document.getElementById('boot-screen')?.classList.add('is-hidden');
+    });
+  });
 }
 
 boot();
