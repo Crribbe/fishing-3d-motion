@@ -35,6 +35,10 @@ start "" "http://localhost:8080/?controller=ws://localhost:8443/ws"
 echo.
 echo 已启动：
 echo   PC 大屏游戏：http://localhost:8080/?controller=ws://localhost:8443/ws
+echo   Netty PK 端口：9001（游戏进程内自动启动）
+echo   管理端：http://localhost:8080/admin.html    运营端：http://localhost:8080/ops.html
+echo   管理员：先用游戏账号登录，再设置 FISHING_ADMIN_USERNAME=该用户名 重启，或执行：
+echo            UPDATE users SET role='ADMIN' WHERE username='你的用户名';
 echo   手机 App Wi-Fi 地址：ws://^<PC 局域网 IP^>:8443/ws?role=phone
 echo   手机 App 点「进入游戏画面（体感展示）」会自动推导游戏地址，无需手填
 echo.
