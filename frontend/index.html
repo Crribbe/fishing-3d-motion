@@ -9,6 +9,14 @@
     <title>潮汐渔港 · 第一人称远投</title>
   </head>
   <body>
+    <div id="boot-screen" class="boot-screen" aria-hidden="true">
+      <div class="boot-card">
+        <span class="boot-kicker">TIDE HARBOR · FIRST-PERSON EDITION</span>
+        <h1 class="boot-title">潮汐渔港</h1>
+        <p class="boot-sub">正在把船推下水…</p>
+        <div class="boot-bar"><span></span></div>
+      </div>
+    </div>
     <div id="scene-fallback" aria-hidden="true">
       <div class="fallback-sun"></div>
       <div class="fallback-island"></div>
@@ -131,6 +139,9 @@
             </button>
             <button id="btn-anglers" class="btn btn-topbar" type="button" data-action="open-anglers" aria-label="渔夫名录" title="渔夫名录">
               <span class="icon" data-icon="users"></span><span class="btn-label">渔夫名录</span>
+            </button>
+            <button id="btn-sound" class="btn btn-icon" type="button" aria-label="声音开关" aria-pressed="true" title="声音开关">
+              <span class="icon" data-icon="volumeOn"></span>
             </button>
             <span class="topbar-divider" aria-hidden="true"></span>
             <div class="player-chip" title="当前登录的渔夫">

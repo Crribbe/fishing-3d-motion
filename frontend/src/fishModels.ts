@@ -255,6 +255,210 @@ function buildSeahorseContent(spec: FishSpec): { content: THREE.Group; tail?: TH
   return { content, tail };
 }
 
+
+// ---------------------------------------------------------------------------
+// Realism helpers: sculpted body loft, painted skin and a procedural scale bump
+// ---------------------------------------------------------------------------
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.min(1, Math.max(0, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Normalised body radius at t=0 (snout) … t=1 (caudal peduncle). */
+function bodyProfile(form: FishForm, t: number): number {
+  const head = smoothstep(0, 0.3, t);
+  const rear = 1 - (form === 'eel' ? 0.7 : 0.85) * smoothstep(0.6, 1, t);
+  const snout = 0.14 + 0.86 * head;
+  return Math.max(0.06, snout * rear);
+}
+
+/** Lofts an elliptical cross-section along the body axis; v=0 is the dorsal ridge. */
+function buildBodyGeometry(spec: FishSpec, form: FishForm): THREE.BufferGeometry {
+  const rings = 46;
+  const radial = 30;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const hh = spec.hh;
+  const hw = spec.hw * (form === 'flat' ? 1.25 : 1);
+  for (let i = 0; i <= rings; i += 1) {
+    const t = i / rings;
+    const z = -0.5 + t;
+    const r = bodyProfile(form, t);
+    for (let j = 0; j <= radial; j += 1) {
+      const theta = (j / radial) * Math.PI * 2 + Math.PI / 2;
+      const sin = Math.sin(theta);
+      const cos = Math.cos(theta);
+      const belly = sin < 0 ? 0.9 : 1;
+      const keel = sin > 0.86 ? 1.06 : 1;
+      const slim = form === 'fish' ? 0.92 : 1;
+      positions.push(cos * hw * r, sin * hh * r * belly * keel * slim, z);
+      uvs.push(t, j / radial);
+    }
+  }
+  for (let i = 0; i < rings; i += 1) {
+    for (let j = 0; j < radial; j += 1) {
+      const a = i * (radial + 1) + j;
+      const b = a + radial + 1;
+      indices.push(a, b, a + 1, b, b + 1, a + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+const skinCache = new Map<string, THREE.CanvasTexture>();
+const patternSeeds: Record<string, number> = {};
+
+function patternRandom(key: string): () => number {
+  let seed = 2166136261;
+  for (let index = 0; index < key.length; index += 1) {
+    seed ^= key.charCodeAt(index);
+    seed = Math.imul(seed, 16777619);
+  }
+  patternSeeds[key] = seed >>> 0;
+  let state = seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/**
+ * Paints the species skin into a 512x256 canvas: dorsal → flank → belly gradient,
+ * a faint iridescent sheen and the species pattern (bars, bands, spots, stars, patches).
+ */
+function skinTexture(spec: FishSpec, form: FishForm): THREE.CanvasTexture {
+  const key = [spec.body, spec.belly, spec.accent, spec.pattern, form, spec.features?.join(',') ?? ''].join('|');
+  const cached = skinCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const width = 512;
+  const height = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('2D canvas is unavailable for the fish skin');
+  }
+  const body = new THREE.Color(spec.body);
+  const belly = new THREE.Color(spec.belly);
+  const dark = body.clone().multiplyScalar(0.6);
+  const gradient = ctx.createLinearGradient(0, 0, 0, height);
+  gradient.addColorStop(0, `#${dark.getHexString()}`);
+  gradient.addColorStop(0.22, `#${body.getHexString()}`);
+  gradient.addColorStop(0.5, `#${belly.getHexString()}`);
+  gradient.addColorStop(0.78, `#${body.getHexString()}`);
+  gradient.addColorStop(1, `#${dark.getHexString()}`);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, width, height);
+
+  // Iridescent flank sheen.
+  const sheen = ctx.createLinearGradient(0, height * 0.3, 0, height * 0.7);
+  sheen.addColorStop(0, 'rgba(255,255,255,0)');
+  sheen.addColorStop(0.5, 'rgba(255,255,255,0.10)');
+  sheen.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, width, height);
+
+  const random = patternRandom(key);
+  ctx.fillStyle = spec.accent;
+  ctx.strokeStyle = spec.accent;
+  if (spec.pattern === 'stripes') {
+    for (let x = 36; x < width; x += 46) {
+      const bar = ctx.createLinearGradient(0, height * 0.08, 0, height * 0.92);
+      bar.addColorStop(0, 'rgba(0,0,0,0)');
+      bar.addColorStop(0.5, spec.accent);
+      bar.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.42;
+      ctx.fillStyle = bar;
+      ctx.fillRect(x, height * 0.06, 15, height * 0.88);
+    }
+  } else if (spec.pattern === 'bands') {
+    for (let x = 60; x < width; x += 96) {
+      ctx.globalAlpha = 0.4;
+      ctx.fillStyle = spec.accent;
+      ctx.fillRect(x, 0, 32, height);
+    }
+  } else if (spec.pattern === 'spots' || spec.pattern === 'stars') {
+    const count = spec.pattern === 'stars' ? 26 : 20;
+    for (let index = 0; index < count; index += 1) {
+      const x = random() * width;
+      const y = height * (0.16 + random() * 0.68);
+      const radius = (spec.pattern === 'stars' ? 2.2 : 6.5) * (0.6 + random() * 0.9);
+      ctx.globalAlpha = spec.pattern === 'stars' ? 0.75 : 0.55;
+      ctx.beginPath();
+      ctx.ellipse(x, y, radius, radius * 0.78, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (spec.pattern === 'patches') {
+    for (let index = 0; index < 9; index += 1) {
+      const x = random() * width;
+      const y = height * (0.1 + random() * 0.7);
+      ctx.globalAlpha = 0.4;
+      ctx.beginPath();
+      ctx.ellipse(x, y, 20 + random() * 26, 10 + random() * 14, random() * 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  ctx.globalAlpha = 1;
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  texture.anisotropy = 4;
+  skinCache.set(key, texture);
+  return texture;
+}
+
+let scaleBump: THREE.CanvasTexture | null = null;
+
+/** A staggered scale relief used as a subtle bump map on every fish body. */
+function scaleBumpTexture(): THREE.CanvasTexture {
+  if (scaleBump) {
+    return scaleBump;
+  }
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('2D canvas is unavailable for the scale map');
+  }
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, size, size);
+  const step = 16;
+  for (let row = 0; row < size / step + 1; row += 1) {
+    for (let col = 0; col < size / step + 1; col += 1) {
+      const cx = col * step + (row % 2 === 0 ? 0 : step / 2);
+      const cy = row * step;
+      const grad = ctx.createRadialGradient(cx, cy, 1, cx, cy, step * 0.62);
+      grad.addColorStop(0, 'rgba(255,255,255,0.55)');
+      grad.addColorStop(0.65, 'rgba(150,150,150,0.25)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.35)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, step * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(12, 5);
+  scaleBump = texture;
+  return texture;
+}
+
 function buildFishContent(spec: FishSpec): { content: THREE.Group; tail?: THREE.Object3D; flapFins?: THREE.Object3D[] } {
   if (spec.features?.includes('seahorse')) {
     return buildSeahorseContent(spec);
@@ -263,158 +467,143 @@ function buildFishContent(spec: FishSpec): { content: THREE.Group; tail?: THREE.
   const hh = spec.hh;
   const hw = spec.hw;
   const form = spec.form ?? 'fish';
-  const bodyMat = fishMaterial(spec.body, { roughness: 0.48, glow: spec.glow ? 0.12 : 0 });
-  const bellyMat = fishMaterial(spec.belly, { roughness: 0.65, glow: spec.glow ? 0.15 : 0 });
-  const finMat = fishMaterial(spec.fin, { roughness: 0.48, glow: spec.glow ? 0.38 : 0 });
+  const skin = skinTexture(spec, form);
+  const scaleMap = scaleBumpTexture();
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    map: skin,
+    bumpMap: scaleMap,
+    bumpScale: 0.006,
+    roughness: 0.4,
+    metalness: 0.05,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.28,
+    sheen: 0.4,
+    sheenColor: new THREE.Color(spec.belly),
+    envMapIntensity: 0.8,
+  });
+  const finTint = new THREE.Color(spec.fin).multiplyScalar(0.86).getStyle();
+  const finMat = fishMaterial(finTint, { roughness: 0.55, glow: spec.glow ? 0.38 : 0, opacity: 0.9, transparent: true });
   const accentMat = fishMaterial(spec.accent, { roughness: 0.42, glow: spec.glow ? 1.4 : 0.15 });
-  const darkMat = fishMaterial('#111c28', { roughness: 0.3 });
-  const whiteMat = fishMaterial('#ffffff', { roughness: 0.2, glow: 0.15 });
+  const darkMat = fishMaterial('#0d151d', { roughness: 0.24 });
+  const whiteMat = fishMaterial('#ffffff', { roughness: 0.18, glow: 0.15 });
 
-  // Tapered ellipsoid body: head at -Z, tail root at +Z.
-  const taper = form === 'eel' ? 0.30 : form === 'whale' ? 0.18 : 0.30;
-  const bodyGeometry = new THREE.SphereGeometry(1, 16, 10);
-  const positions = bodyGeometry.getAttribute('position') as THREE.BufferAttribute;
-  for (let index = 0; index < positions.count; index += 1) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const z = positions.getZ(index);
-    const t = (z + 1) / 2;
-    const narrow = 1 - taper * Math.pow(t, 1.7);
-    const bellyLift = form === 'flat' ? 0 : 0;
-    positions.setXYZ(index, x * hw * narrow, y * hh * narrow, z * 0.5);
-    void bellyLift;
-  }
-  bodyGeometry.computeVertexNormals();
-  const body = new THREE.Mesh(bodyGeometry, bodyMat);
+  // Sculpted body: a parametric loft with a fish profile (snout → deep flank → caudal peduncle).
+  const body = new THREE.Mesh(buildBodyGeometry(spec, form), bodyMat);
   body.name = 'fish-body';
   content.add(body);
 
-  // Two-tone belly shell, slightly proud of the body at the lower sides.
-  const belly = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), bellyMat);
-  belly.scale.set(hw * 1.015, hh * 0.56, 0.34);
-  belly.position.set(0, -hh * 0.44, 0.045);
-  content.add(belly);
+  // Eyes sunk into shallow sockets, with an amber iris ring and a specular catchlight.
+  const eyeR = Math.max(0.016, Math.min(hh * 0.15, hw * 0.5));
+  const eyeZ = -0.365;
+  for (const side of [-1, 1]) {
+    const socket = new THREE.Mesh(new THREE.TorusGeometry(eyeR * 1.05, eyeR * 0.22, 8, 18), darkMat);
+    socket.position.set(side * hw * 0.66, hh * 0.2, eyeZ);
+    socket.rotation.y = side * Math.PI / 2;
+    content.add(socket);
+    const eyeball = new THREE.Mesh(new THREE.SphereGeometry(eyeR, 12, 10), darkMat);
+    eyeball.position.set(side * hw * 0.68, hh * 0.2, eyeZ);
+    content.add(eyeball);
+    const iris = new THREE.Mesh(new THREE.TorusGeometry(eyeR * 0.62, eyeR * 0.16, 6, 14), fishMaterial(spec.accent, { roughness: 0.35, glow: 0.12 }));
+    iris.position.set(side * (hw * 0.68 + eyeR * 0.72), hh * 0.2, eyeZ);
+    iris.rotation.y = side * Math.PI / 2;
+    content.add(iris);
+    const shine = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.26, 6, 5), whiteMat);
+    shine.position.set(side * (hw * 0.7 + eyeR * 0.62), hh * 0.2 + eyeR * 0.42, eyeZ - eyeR * 0.3);
+    content.add(shine);
+  }
 
-  // Forked tail.
+  // Gill slit: a thin arc lying flat against each side of the head.
+  for (const side of [-1, 1]) {
+    const gill = new THREE.Mesh(
+      new THREE.TorusGeometry(Math.max(hh * 0.5, 0.04), 0.0026, 4, 14, Math.PI * 0.55),
+      fishMaterial(spec.accent, { roughness: 0.6, opacity: 0.5, transparent: true }),
+    );
+    gill.position.set(side * hw * 0.93, -hh * 0.08, -0.19);
+    gill.rotation.set(0, side * Math.PI / 2, side * -1.15);
+    content.add(gill);
+  }
+
+  // Lateral line: a faint darker streak along each flank.
+  for (const side of [-1, 1]) {
+    const line = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0028, 0.0028, 0.62, 5),
+      fishMaterial(spec.accent, { roughness: 0.6, opacity: 0.32, transparent: true }),
+    );
+    line.rotation.x = Math.PI / 2;
+    line.position.set(side * hw * 0.97, hh * 0.06, 0.02);
+    content.add(line);
+  }
+
+  // Mouth slit at the snout tip: a flat dark line, not a shaded blob.
+  const mouth = new THREE.Mesh(
+    new THREE.SphereGeometry(1, 8, 5),
+    new THREE.MeshBasicMaterial({ color: '#20120f', transparent: true, opacity: 0.75 }),
+  );
+  mouth.scale.set(hw * 0.2, hh * 0.05, 0.006);
+  mouth.position.set(0, -hh * 0.14, -0.497);
+  content.add(mouth);
+
+  // Caudal fin: lunate for fast open-water fish, fan-shaped for flat fish, soft for eels.
   const tailGroup = new THREE.Group();
-  tailGroup.position.set(0, 0, 0.478);
-  const spread = spec.tail;
-  const tailMat = fishMaterial(spec.fin, { roughness: 0.62, opacity: 0.94, transparent: true });
-  tailGroup.add(finPanel([
-    [0, 0],
-    [0.10, 0.13 * spread],
-    [0.21, 0.24 * spread],
-    [0.16, 0.055 * spread],
-    [0.29, 0.02],
-    [0.16, -0.055 * spread],
-    [0.21, -0.24 * spread],
-    [0.10, -0.13 * spread],
-  ], tailMat, 0.014));
+  tailGroup.position.set(0, 0, 0.47);
+  tailGroup.name = 'fish-tail';
+  const spread = spec.tail * 1.15;
+  const tailMat = fishMaterial(spec.fin, { roughness: 0.55, opacity: 0.92, transparent: true });
+  const tailShape: [number, number][] = form === 'eel'
+    ? [[0, 0], [0.1, 0.12 * spread], [0.24, 0.16 * spread], [0.24, -0.16 * spread], [0.1, -0.12 * spread]]
+    : form === 'flat'
+      ? [[0, 0], [0.08, 0.2 * spread], [0.2, 0.3 * spread], [0.26, 0], [0.2, -0.3 * spread], [0.08, -0.2 * spread]]
+      : [[0, 0], [0.1, 0.12 * spread], [0.22, 0.26 * spread], [0.16, 0.06 * spread], [0.3, 0.02],
+        [0.16, -0.06 * spread], [0.22, -0.26 * spread], [0.1, -0.12 * spread]];
+  tailGroup.add(finPanel(tailShape, tailMat, 0.012));
   content.add(tailGroup);
 
-  // Dorsal fin (longer on flat fish and flowing-fin koi).
-  const finHeight = spec.finHeight * (form === 'eel' ? 0.62 : 1);
+  // Dorsal fin: spiny front + soft rear on perch/bass, a single soft sail elsewhere.
+  const finHeight = spec.finHeight * (form === 'eel' ? 0.55 : 1.35);
+  const spiny = spec.features?.includes('spiny') || spec.form === 'flat';
   content.add(finPanel([
-    [-0.28, hh * 0.80],
-    [-0.10, hh + finHeight * 0.88],
-    [0.08, hh + finHeight * 0.72],
-    [0.31, hh * 0.64],
-  ], finMat, 0.016));
+    [-0.3, hh * 0.78],
+    [-0.16, hh + finHeight * (spiny ? 1.15 : 0.9)],
+    [0.02, hh + finHeight * (spiny ? 0.95 : 0.72)],
+    [0.2, hh * 0.86],
+    [0.3, hh * 0.62],
+  ], finMat, 0.013));
+  if (spiny) {
+    content.add(finPanel([[0.02, hh + finHeight * 0.8], [0.16, hh + finHeight * 0.95], [0.28, hh * 0.66]], finMat, 0.011));
+  }
   if (spec.features?.includes('flowingFin')) {
     content.add(finPanel([
       [-0.08, -hh * 0.82],
       [0.10, -hh * 0.76],
       [0.24, -hh - spec.finHeight * 0.9],
       [0.02, -hh - spec.finHeight * 0.45],
-    ], finMat, 0.014));
+    ], finMat, 0.012));
   }
 
-  // Small pair of pectoral fins; these also flutter while fighting.
+  // Pelvic pair under the belly.
+  for (const side of [-1, 1]) {
+    const pelvic = finPanel([[0, 0], [0.06, -0.02], [0.13, -0.11], [0.04, -0.09]], finMat, 0.008);
+    pelvic.position.set(side * hw * 0.34, -hh * 0.78, -0.02);
+    pelvic.rotation.z = side * 0.35;
+    content.add(pelvic);
+  }
+
+  // Pectoral fins flutter while fighting.
   const flapFins: THREE.Object3D[] = [];
   const finScale = Math.max(0.45, Math.min(1.3, hh / 0.18));
   for (const side of [-1, 1]) {
     const pivot = new THREE.Group();
-    pivot.position.set(side * hw * 0.88, -hh * 0.05, -0.12);
-    pivot.rotation.y = side * 0.62;
+    pivot.position.set(side * hw * 0.86, -hh * 0.02, -0.1);
+    pivot.rotation.y = side * 0.6;
     pivot.add(finPanel([
       [0, 0],
-      [0.17 * finScale, -0.025 * finScale],
-      [0.11 * finScale, -0.16 * finScale],
-      [0.0, -0.055 * finScale],
-    ], finMat, 0.01));
+      [0.2 * finScale, -0.03 * finScale],
+      [0.12 * finScale, -0.17 * finScale],
+      [0.0, -0.06 * finScale],
+    ], finMat, 0.008));
     content.add(pivot);
     flapFins.push(pivot);
   }
-
-  // Eyes, placed just proud of both sides of the head.
-  const eyeR = Math.max(0.018, hh * 0.125);
-  for (const side of [-1, 1]) {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(eyeR, 8, 6), darkMat);
-    eye.position.set(side * hw * 0.82, hh * 0.22, -0.30);
-    content.add(eye);
-    const shine = new THREE.Mesh(new THREE.SphereGeometry(eyeR * 0.34, 6, 4), whiteMat);
-    shine.position.set(side * hw * 0.855, hh * 0.22 + eyeR * 0.35, -0.30 - eyeR * 0.75);
-    content.add(shine);
-  }
-
-  // Pattern overlays.
-  const patternMat = spec.pattern === 'stars' ? accentMat : fishMaterial(spec.accent, { roughness: 0.58 });
-  const zSamples = spec.pattern === 'spots'
-    ? [-0.30, -0.17, -0.025, 0.12, 0.25, 0.34]
-    : [-0.27, -0.10, 0.07, 0.24, 0.34];
-  zSamples.forEach((z, index) => {
-    const t = (z / 0.5 + 1) / 2;
-    const narrow = 1 - taper * Math.pow(t, 1.7);
-    const side = index % 2 === 0 ? 1 : -1;
-    if (spec.pattern === 'none') {
-      return;
-    }
-    if (spec.pattern === 'stripes' || spec.pattern === 'bands') {
-      for (const s of [-1, 1]) {
-        const band = new THREE.Mesh(new THREE.SphereGeometry(1, 7, 5), patternMat);
-        const bandScale = spec.pattern === 'bands' ? 0.075 : 0.038;
-        band.scale.set(hw * 0.075, hh * (0.55 + (index % 2) * 0.12), bandScale);
-        band.position.set(s * hw * narrow * 0.98, 0, z);
-        content.add(band);
-      }
-      return;
-    }
-    if (spec.pattern === 'patches') {
-      for (const s of [-1, 1]) {
-        const patch = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), patternMat);
-        patch.scale.set(hw * 0.11, hh * (0.24 + (index % 2) * 0.11), 0.085 + (index % 3) * 0.018);
-        patch.position.set(s * hw * narrow * 0.96, hh * ((index % 3) - 1) * 0.24, z);
-        content.add(patch);
-      }
-      return;
-    }
-    if (spec.pattern === 'stars') {
-      const count = form === 'whale' ? 9 : 7;
-      const starSide = index % 2 === 0 ? 1 : -1;
-      for (let i = 0; i < 2; i += 1) {
-        const star = new THREE.Mesh(new THREE.SphereGeometry(1, 6, 5), patternMat);
-        const radius = hh * (0.055 + ((index * 7 + i * 3) % 5) * 0.018);
-        star.scale.set(hw * 0.10, radius, radius * 0.62);
-        const starZ = -0.32 + ((index * 2 + i) % count) / (count - 1) * 0.6;
-        const starT = (starZ / 0.5 + 1) / 2;
-        const starNarrow = 1 - taper * Math.pow(starT, 1.7);
-        star.position.set(starSide * hw * starNarrow * 0.99, hh * ((index + i) % 3 - 1) * 0.3, starZ);
-        content.add(star);
-      }
-      return;
-    }
-    if (spec.pattern === 'spots') {
-      const size = spec.features?.includes('spotsBig') ? 1.45 : 1;
-      for (const s of [-1, 1]) {
-        const spot = new THREE.Mesh(new THREE.SphereGeometry(1, 7, 5), patternMat);
-        spot.scale.set(hw * 0.085, hh * 0.13 * size, 0.065 * size);
-        spot.position.set(s * hw * narrow * 0.985, hh * ((index % 3) - 1) * 0.43, z);
-        content.add(spot);
-      }
-      return;
-    }
-    void side;
-  });
 
   // Optional features.
   if (spec.features?.includes('whiskers')) {

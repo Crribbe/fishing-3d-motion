@@ -323,8 +323,8 @@ export class HarborScene {
   private sunGlow!: THREE.Mesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   private hemiLight!: THREE.HemisphereLight;
   private sunLight!: THREE.DirectionalLight;
-  private water!: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshStandardMaterial>;
-  private waterBase!: Float32Array;
+  private water!: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private envTexture: THREE.Texture | null = null;
   private environments = new Map<string, SpotEnvironment>();
   private jumpers: FishJumper[] = [];
   private lookCurrent!: LookState;
@@ -424,6 +424,7 @@ export class HarborScene {
     this.buildLights();
     this.buildWater();
     this.lookCurrent = cloneLook(LOOKS.dawn_pier);
+    this.buildEnvironmentMap();
     this.lookTarget = cloneLook(LOOKS.dawn_pier);
     for (const spotId of SPOT_IDS) {
       this.environments.set(spotId, this.buildEnvironment(spotId));
@@ -1004,20 +1005,155 @@ export class HarborScene {
   }
 
   private buildWater(): void {
-    const geometry = new THREE.PlaneGeometry(150, 105, 64, 38);
+    const geometry = new THREE.PlaneGeometry(150, 105, 96, 64);
     geometry.rotateX(-Math.PI / 2);
-    this.waterBase = Float32Array.from(geometry.attributes.position.array as ArrayLike<number>);
-    const material = new THREE.MeshStandardMaterial({
-      color: '#2a8195',
-      roughness: 0.34,
-      metalness: 0.12,
-      flatShading: true,
+    const material = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.97,
+      fog: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uDeep: { value: new THREE.Color('#124a5c') },
+        uShallow: { value: new THREE.Color('#2f9fb3') },
+        uSkyTop: { value: new THREE.Color('#2b74b4') },
+        uSkyHorizon: { value: new THREE.Color('#addce9') },
+        uSunColor: { value: new THREE.Color('#ffd092') },
+        uSunDir: { value: new THREE.Vector3(-0.4, 0.75, 0.35) },
+        uFogColor: { value: new THREE.Color('#e7c19d') },
+        uFogNear: { value: 26 },
+        uFogFar: { value: 96 },
+        uOpacity: { value: 0.97 },
+      },
+      vertexShader: `
+        uniform float uTime;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        varying float vCrest;
+        void main() {
+          vec3 p = position;
+          float w1 = sin(p.x * 0.42 + uTime * 0.9);
+          float w2 = sin(p.z * 0.55 - uTime * 0.7);
+          float w3 = sin((p.x + p.z) * 0.23 + uTime * 0.5);
+          float w4 = sin((p.x - p.z) * 0.9 + uTime * 1.6);
+          float w5 = sin((p.x * 1.7 + p.z * 1.3) + uTime * 2.3);
+          float h = w1 * 0.05 + w2 * 0.04 + w3 * 0.03 + w4 * 0.014 + w5 * 0.007;
+          p.y += h;
+          float dx = cos(p.x * 0.42 + uTime * 0.9) * 0.42 * 0.05
+                   + cos((p.x + p.z) * 0.23 + uTime * 0.5) * 0.23 * 0.03
+                   + cos((p.x - p.z) * 0.9 + uTime * 1.6) * 0.9 * 0.012;
+          float dz = -cos(p.z * 0.55 - uTime * 0.7) * 0.55 * 0.04
+                   + cos((p.x + p.z) * 0.23 + uTime * 0.5) * 0.23 * 0.03
+                   - cos((p.x - p.z) * 0.9 + uTime * 1.6) * 0.9 * 0.014;
+          float dx2 = cos((p.x * 1.7 + p.z * 1.3) + uTime * 2.3) * 1.7 * 0.007;
+          float dz2 = cos((p.x * 1.7 + p.z * 1.3) + uTime * 2.3) * 1.3 * 0.007;
+          vNormalW = normalize(vec3(-(dx + dx2) * 2.1, 1.0, -(dz + dz2) * 2.1));
+          vec4 world = modelMatrix * vec4(p, 1.0);
+          vWorld = world.xyz;
+          vCrest = h;
+          gl_Position = projectionMatrix * viewMatrix * world;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uDeep;
+        uniform vec3 uShallow;
+        uniform vec3 uSkyTop;
+        uniform vec3 uSkyHorizon;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uFogColor;
+        uniform float uFogNear;
+        uniform float uFogFar;
+        uniform float uOpacity;
+        varying vec3 vWorld;
+        varying vec3 vNormalW;
+        varying float vCrest;
+        void main() {
+          vec3 N = normalize(vNormalW);
+          vec3 V = normalize(cameraPosition - vWorld);
+          float ndv = clamp(dot(N, V), 0.0, 1.0);
+          float fresnel = pow(1.0 - ndv, 3.2);
+          fresnel = mix(0.04, 0.62, fresnel);
+
+          vec3 R = reflect(-V, N);
+          float skyT = clamp(R.y * 1.35 + 0.08, 0.0, 1.0);
+          vec3 sky = mix(uSkyHorizon, uSkyTop, skyT);
+
+          // Water body colour: shallow near the viewer, deep toward the horizon.
+          float depth = clamp((2.5 + vWorld.z) / 90.0, 0.0, 1.0);
+          vec3 body = mix(uShallow, uDeep, depth);
+          body += vec3(0.02, 0.05, 0.04) * vCrest * 6.0;
+
+          vec3 color = mix(body, sky, fresnel);
+
+          // Sun glints: a tight highlight plus a wider sheen.
+          vec3 L = normalize(uSunDir);
+          vec3 H = normalize(L + V);
+          float spec = pow(max(dot(N, H), 0.0), 320.0);
+          float sheen = pow(max(dot(N, H), 0.0), 26.0);
+          color += uSunColor * spec * 2.4;
+          color += uSunColor * sheen * 0.16;
+
+          float dist = length(cameraPosition - vWorld);
+          float fog = smoothstep(uFogNear, uFogFar, dist);
+          color = mix(color, uFogColor, fog);
+
+          gl_FragColor = vec4(color, uOpacity);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }
+      `,
     });
     this.water = new THREE.Mesh(geometry, material);
     this.water.position.set(0, 0, -35);
+    this.water.renderOrder = 1;
     this.scene.add(this.water);
+  }
+
+  /**
+   * Small equirectangular sky baked into a PMREM environment so PBR materials
+   * (fish clearcoat, wet wood, water) pick up believable sky reflections.
+   */
+  private buildEnvironmentMap(): void {
+    if (!this.renderer) {
+      return;
+    }
+    const look = this.lookCurrent;
+    const width = 256;
+    const height = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return;
+    }
+    const sky = ctx.createLinearGradient(0, 0, 0, height);
+    sky.addColorStop(0, `#${look.skyTop.getHexString()}`);
+    sky.addColorStop(0.48, `#${look.skyHorizon.getHexString()}`);
+    sky.addColorStop(0.52, `#${look.skyBottom.getHexString()}`);
+    sky.addColorStop(0.62, `#${look.skyHorizon.clone().multiplyScalar(0.7).getHexString()}`);
+    sky.addColorStop(1, `#${look.skyTop.clone().multiplyScalar(0.28).getHexString()}`);
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, width, height);
+    // Sun disc on the horizon, matching the directional light colour.
+    const sunX = width * 0.5;
+    const sunY = height * 0.47;
+    const glow = ctx.createRadialGradient(sunX, sunY, 0, sunX, sunY, width * 0.22);
+    glow.addColorStop(0, `#${look.sunColor.getHexString()}`);
+    glow.addColorStop(0.25, `rgba(255,214,160,0.55)`);
+    glow.addColorStop(1, 'rgba(255,214,160,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, width, height);
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.mapping = THREE.EquirectangularReflectionMapping;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture?.dispose();
+    this.envTexture = pmrem.fromEquirectangular(texture).texture;
+    this.scene.environment = this.envTexture;
+    texture.dispose();
+    pmrem.dispose();
   }
 
   private buildEnvironment(spotId: string): SpotEnvironment {
@@ -1048,7 +1184,14 @@ export class HarborScene {
     this.sky.material.uniforms.horizonColor.value.copy(look.skyHorizon);
     this.sky.material.uniforms.bottomColor.value.copy(look.skyBottom);
     (this.scene.fog as THREE.Fog).color.copy(look.fog);
-    this.water.material.color.copy(look.water);
+    const waterUniforms = this.water.material.uniforms;
+    waterUniforms.uDeep.value.copy(look.water).multiplyScalar(0.34);
+    waterUniforms.uShallow.value.copy(look.water).multiplyScalar(1.05);
+    waterUniforms.uSkyTop.value.copy(look.skyTop);
+    waterUniforms.uSkyHorizon.value.copy(look.skyHorizon);
+    waterUniforms.uSunColor.value.copy(look.sunColor);
+    waterUniforms.uSunDir.value.copy(look.sunPosition).normalize();
+    waterUniforms.uFogColor.value.copy(look.fog);
     this.hemiLight.color.copy(look.hemiSky);
     this.hemiLight.groundColor.copy(look.hemiGround);
     this.hemiLight.intensity = look.hemiIntensity;
@@ -1076,18 +1219,7 @@ export class HarborScene {
   }
 
   private updateWater(time: number): void {
-    const positions = this.water.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < positions.count; i += 1) {
-      const x = this.waterBase[i * 3];
-      const z = this.waterBase[i * 3 + 2];
-      const height =
-        Math.sin(x * 0.32 + time * 0.85) * 0.085 +
-        Math.cos(z * 0.42 + time * 0.65) * 0.08 +
-        Math.sin((x + z) * 0.24 + time * 0.45) * 0.055;
-      positions.setY(i, height);
-    }
-    positions.needsUpdate = true;
-    this.water.geometry.computeVertexNormals();
+    this.water.material.uniforms.uTime.value = time;
   }
 
   // -------------------------------------------------------------------
