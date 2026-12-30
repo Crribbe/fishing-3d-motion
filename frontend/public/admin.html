@@ -202,13 +202,16 @@
     }
     try {
       const me = await api('/api/users/me');
-      $('who').textContent = `${me.username}（管理员）`;
+      $('who').textContent = `${me.username}（${me.admin ? '管理员' : '普通玩家'}）`;
       $('app').hidden = false;
       $('gate').hidden = true;
       await Promise.all([loadUsers(), loadItems(), loadSessions()]);
     } catch (error) {
       $('gate').hidden = false;
-      $('gate').querySelector('p').textContent = `无法进入管理端：${error.message}`;
+      const me = await api('/api/users/me').catch(() => null);
+      $('gate').querySelector('p').textContent = me
+        ? `当前账号「${me.username}」不是管理员（role=${me.role}），${error.message}`
+        : `无法进入管理端：${error.message}`;
     }
   }
 

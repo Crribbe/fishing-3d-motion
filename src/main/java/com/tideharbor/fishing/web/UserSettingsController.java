@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.tideharbor.fishing.admin.AdminRepository;
 import com.tideharbor.fishing.admin.AdminService;
 import com.tideharbor.fishing.repo.GameRepository;
 
@@ -28,10 +29,13 @@ public class UserSettingsController {
 
     private final AdminService adminService;
     private final GameRepository repository;
+    private final AdminRepository adminRepository;
 
-    public UserSettingsController(AdminService adminService, GameRepository repository) {
+    public UserSettingsController(AdminService adminService, GameRepository repository,
+                                  AdminRepository adminRepository) {
         this.adminService = adminService;
         this.repository = repository;
+        this.adminRepository = adminRepository;
     }
 
     @GetMapping
@@ -42,6 +46,9 @@ public class UserSettingsController {
         payload.put("userId", userId);
         payload.put("username", repository.findUsername(userId).orElse(""));
         payload.put("nickname", repository.findNickname(userId).orElse(null));
+        String role = adminRepository.roleOf(userId).orElse("PLAYER");
+        payload.put("role", role);
+        payload.put("admin", "ADMIN".equals(role));
         return payload;
     }
 

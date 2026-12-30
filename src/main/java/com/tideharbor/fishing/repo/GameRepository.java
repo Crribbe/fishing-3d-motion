@@ -94,6 +94,10 @@ public class GameRepository {
         jdbc.update("UPDATE users SET nickname = ?, updated_at_ms = ? WHERE id = ?", nickname, nowMs, userId);
     }
 
+    public void touchLastLogin(long userId, long nowMs) {
+        jdbc.update("UPDATE users SET last_login_at_ms = ? WHERE id = ?", nowMs, userId);
+    }
+
     public Optional<String> findNickname(long userId) {
         List<String> rows = jdbc.query("SELECT nickname FROM users WHERE id = ?",
                 (rs, rowNum) -> rs.getString("nickname"), userId);

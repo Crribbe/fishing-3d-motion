@@ -72,6 +72,7 @@ public class AuthService {
         AuthUser user = candidate.get();
         long now = clock.millis();
         String token = issueToken(user.id(), now);
+        repository.touchLastLogin(user.id(), now);
         return new AuthResult(token, repository.loadProfile(user.id()).toDto());
     }
 
@@ -132,4 +133,3 @@ public class AuthService {
     public record AuthResult(String token, PlayerDto player) {
     }
 }
-
