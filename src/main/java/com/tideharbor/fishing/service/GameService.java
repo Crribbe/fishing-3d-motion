@@ -69,6 +69,10 @@ public class GameService implements PkOutbound {
     private final FishGenerator fishGenerator = new FishGenerator();
     private final SecureRandom random = new SecureRandom();
 
+    /** Optional: the Netty PK transport is absent in unit tests. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.tideharbor.fishing.netty.NettySessions nettySessions;
+
     private final Map<String, LiveConnection> connections = new LinkedHashMap<>();
     private final Map<Long, PlayerRuntime> onlineByUser = new HashMap<>();
     /** Lock-free view used by PK broadcasts; never touched while holding the monitor. */
@@ -92,8 +96,18 @@ public class GameService implements PkOutbound {
         return pkServiceProvider.getObject();
     }
 
+    /** Connected game sockets, used by the operations console. */
+    public int onlineCount() {
+        return onlineClients.size();
+    }
+
     @Override
     public void sendToPlayer(long playerId, Map<String, Object> payload) {
+        // PK arena traffic prefers the dedicated Netty channel and falls back to the
+        // legacy Spring WebSocket when the player has no Netty connection.
+        if (nettySessions != null && nettySessions.send(playerId, payload)) {
+            return;
+        }
         ClientConnection client = onlineClients.get(playerId);
         if (client != null) {
             client.send(payload);

@@ -3,6 +3,7 @@ package com.tideharbor.fishing.web;
 import com.tideharbor.fishing.ApiException;
 import com.tideharbor.fishing.service.AuthService;
 import com.tideharbor.fishing.service.RateLimiterService;
+import com.tideharbor.fishing.admin.AdminRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -20,10 +21,12 @@ public class AuthController {
 
     private final AuthService authService;
     private final RateLimiterService rateLimiter;
+    private final AdminRepository adminRepository;
 
-    public AuthController(AuthService authService, RateLimiterService rateLimiter) {
+    public AuthController(AuthService authService, RateLimiterService rateLimiter, AdminRepository adminRepository) {
         this.authService = authService;
         this.rateLimiter = rateLimiter;
+        this.adminRepository = adminRepository;
     }
 
     @PostMapping("/register")
@@ -37,7 +40,11 @@ public class AuthController {
     @PostMapping("/login")
     public AuthService.AuthResult login(@RequestBody AuthRequest request, HttpServletRequest servletRequest) {
         limit("login", servletRequest);
-        return authService.login(request.username(), request.password());
+        AuthService.AuthResult result = authService.login(request.username(), request.password());
+        if (adminRepository.isBanned(result.player().id())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_BANNED", "该账号已被封禁，请联系管理员。");
+        }
+        return result;
     }
 
     @PostMapping("/logout")

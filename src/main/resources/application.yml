@@ -53,6 +53,9 @@ fishing:
   pk-countdown-ms: 3000
   pk-bite-min-ms: 450
   pk-bite-max-ms: 1100
+  # V1.0: Netty transport for the PK arena (single-player fishing stays on Tomcat WS).
+  netty-port: ${FISHING_NETTY_PORT:9001}
+  netty-enabled: ${FISHING_NETTY_ENABLED:true}
 
 logging:
   charset:

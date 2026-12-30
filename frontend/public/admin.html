@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>潮汐渔港 · 管理端</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: #071a24; color: #e8f1f2; }
+    header { display: flex; align-items: center; justify-content: space-between; padding: 16px 24px; background: rgba(9, 34, 45, .9); border-bottom: 1px solid rgba(126, 218, 224, .18); }
+    h1 { font-size: 18px; margin: 0; letter-spacing: .08em; }
+    .tag { font-size: 12px; color: #7edae0; border: 1px solid rgba(126, 218, 224, .4); border-radius: 999px; padding: 3px 10px; }
+    main { padding: 20px 24px 60px; display: grid; gap: 22px; }
+    section { background: rgba(10, 32, 42, .82); border: 1px solid rgba(126, 218, 224, .16); border-radius: 14px; padding: 16px; }
+    h2 { font-size: 14px; margin: 0 0 12px; color: #9fd8dd; letter-spacing: .06em; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid rgba(126, 218, 224, .1); }
+    th { color: #8fb9c4; font-weight: 600; }
+    input { width: 100%; background: rgba(4, 18, 25, .8); color: #e8f1f2; border: 1px solid rgba(126, 218, 224, .25); border-radius: 6px; padding: 5px 7px; font-size: 12px; }
+    button { cursor: pointer; border: 1px solid rgba(255, 199, 94, .55); background: rgba(255, 199, 94, .14); color: #ffd98a; border-radius: 8px; padding: 5px 10px; font-size: 12px; }
+    button.ghost { border-color: rgba(126, 218, 224, .35); background: transparent; color: #9fd8dd; }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .muted { color: #7d9aa4; font-size: 12px; }
+    #toast { position: fixed; right: 20px; bottom: 20px; background: #0d2a36; border: 1px solid rgba(126, 218, 224, .4); padding: 10px 14px; border-radius: 10px; font-size: 13px; opacity: 0; transition: opacity .2s; }
+    #toast.show { opacity: 1; }
+    #gate { max-width: 420px; margin: 12vh auto; text-align: center; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>潮汐渔港 · 管理端</h1>
+  <span class="tag" id="who">未登录</span>
+</header>
+<main id="app" hidden>
+  <section>
+    <div class="row" style="justify-content: space-between">
+      <h2>用户管理</h2>
+      <div class="row">
+        <input id="search" placeholder="搜索用户名/昵称" style="width: 200px" />
+        <button class="ghost" id="refresh">刷新</button>
+      </div>
+    </div>
+    <table>
+      <thead><tr><th>ID</th><th>用户名</th><th>昵称</th><th>金币</th><th>角色</th><th>封禁</th><th>操作</th></tr></thead>
+      <tbody id="users"></tbody>
+    </table>
+    <p class="muted" id="userStats"></p>
+  </section>
+  <section>
+    <h2>道具 / 游戏属性</h2>
+    <table>
+      <thead><tr><th>ID</th><th>名称</th><th>槽位</th><th>价格</th><th>力量</th><th>幸运</th><th>稳定</th><th></th></tr></thead>
+      <tbody id="items"></tbody>
+    </table>
+  </section>
+  <section>
+    <h2>在线会话</h2>
+    <table>
+      <thead><tr><th>会话</th><th>用户</th><th>创建时间</th><th></th></tr></thead>
+      <tbody id="sessions"></tbody>
+    </table>
+  </section>
+</main>
+<div id="gate">
+  <p>管理端需要 <b>ADMIN</b> 角色。</p>
+  <p class="muted">请先在游戏里登录，或在启动时设置 FISHING_ADMIN_USERNAME。</p>
+  <p><button id="retry">我已登录，重新检查</button></p>
+</div>
+<div id="toast"></div>
+<script>
+  const TOKEN_KEY = 'tideharbor.token';
+  const token = localStorage.getItem(TOKEN_KEY) || '';
+  const $ = (id) => document.getElementById(id);
+  let toastTimer = null;
+
+  function toast(message) {
+    const el = $('toast');
+    el.textContent = message;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  }
+
+  async function api(path, options = {}) {
+    const response = await fetch(path, {
+      ...options,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(options.headers || {}) },
+    });
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!response.ok) {
+      throw new Error(data && data.message ? data.message : `HTTP ${response.status}`);
+    }
+    return data;
+  }
+
+  function fmtTime(ms) {
+    return ms ? new Date(ms).toLocaleString('zh-CN') : '—';
+  }
+
+  async function loadUsers() {
+    const q = encodeURIComponent($('search').value.trim());
+    const data = await api(`/api/admin/users?q=${q}&limit=100`);
+    const tbody = $('users');
+    tbody.innerHTML = '';
+    for (const user of data.users) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${user.id}</td>
+        <td>${user.username}</td>
+        <td><input data-field="nickname" value="${user.nickname || ''}" /></td>
+        <td><input data-field="coins" value="${user.coins}" style="width:80px" /></td>
+        <td><input data-field="role" value="${user.role}" style="width:90px" /></td>
+        <td><input type="checkbox" data-field="banned" ${user.banned ? 'checked' : ''} /></td>
+        <td class="row">
+          <button data-act="save">保存</button>
+          <button class="ghost" data-act="reset">重置密码</button>
+        </td>`;
+      tr.querySelector('[data-act="save"]').onclick = async () => {
+        const value = (name) => tr.querySelector(`[data-field="${name}"]`);
+        try {
+          await api(`/api/admin/users/${user.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({
+              nickname: value('nickname').value,
+              coins: Number(value('coins').value),
+              role: value('role').value.trim().toUpperCase(),
+              banned: value('banned').checked,
+            }),
+          });
+          toast(`已保存用户 ${user.username}`);
+        } catch (error) { toast(error.message); }
+      };
+      tr.querySelector('[data-act="reset"]').onclick = async () => {
+        try {
+          const result = await api(`/api/admin/users/${user.id}/reset-password`, { method: 'POST', body: '{}' });
+          toast(`新密码：${result.password}`);
+        } catch (error) { toast(error.message); }
+      };
+      tbody.appendChild(tr);
+    }
+    $('userStats').textContent = `共 ${data.total} 个账号，封禁 ${data.banned} 个，金币总量 ${data.coins}`;
+  }
+
+  async function loadItems() {
+    const items = await api('/api/admin/items');
+    const tbody = $('items');
+    tbody.innerHTML = '';
+    for (const item of items) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `
+        <td>${item.id}</td>
+        <td><input data-field="name" value="${item.name}" /></td>
+        <td>${item.slot}</td>
+        <td><input data-field="price" value="${item.price}" style="width:80px" /></td>
+        <td><input data-field="power" value="${item.power}" style="width:70px" /></td>
+        <td><input data-field="luck" value="${item.luck}" style="width:70px" /></td>
+        <td><input data-field="stability" value="${item.stability}" style="width:70px" /></td>
+        <td><button data-act="save">保存</button></td>`;
+      tr.querySelector('[data-act="save"]').onclick = async () => {
+        try {
+          await api(`/api/admin/items/${item.id}`, {
+            method: 'PUT',
+            body: JSON.stringify({
+              name: tr.querySelector('[data-field="name"]').value,
+              price: Number(tr.querySelector('[data-field="price"]').value),
+              power: Number(tr.querySelector('[data-field="power"]').value),
+              luck: Number(tr.querySelector('[data-field="luck"]').value),
+              stability: Number(tr.querySelector('[data-field="stability"]').value),
+            }),
+          });
+          toast(`已保存道具 ${item.id}`);
+        } catch (error) { toast(error.message); }
+      };
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function loadSessions() {
+    const sessions = await api('/api/admin/sessions');
+    const tbody = $('sessions');
+    tbody.innerHTML = '';
+    for (const session of sessions) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td>${session.id}</td><td>${session.username} (${session.userId})</td>
+        <td>${fmtTime(session.createdAtMs)}</td><td><button class="ghost" data-act="revoke">强制下线</button></td>`;
+      tr.querySelector('[data-act="revoke"]').onclick = async () => {
+        try {
+          await api(`/api/admin/sessions/${session.id}`, { method: 'DELETE' });
+          toast('已强制下线');
+          await loadSessions();
+        } catch (error) { toast(error.message); }
+      };
+      tbody.appendChild(tr);
+    }
+  }
+
+  async function boot() {
+    if (!token) {
+      return;
+    }
+    try {
+      const me = await api('/api/users/me');
+      $('who').textContent = `${me.username}（管理员）`;
+      $('app').hidden = false;
+      $('gate').hidden = true;
+      await Promise.all([loadUsers(), loadItems(), loadSessions()]);
+    } catch (error) {
+      $('gate').hidden = false;
+      $('gate').querySelector('p').textContent = `无法进入管理端：${error.message}`;
+    }
+  }
+
+  $('refresh').onclick = () => loadUsers().catch((error) => toast(error.message));
+  $('search').onkeydown = (event) => { if (event.key === 'Enter') loadUsers().catch((error) => toast(error.message)); };
+  $('retry').onclick = boot;
+  boot();
+</script>
+</body>
+</html>

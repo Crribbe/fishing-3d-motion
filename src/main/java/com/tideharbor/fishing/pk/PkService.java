@@ -210,6 +210,21 @@ public class PkService {
         return room != null && room.phase() == PkRoom.Phase.RUNNING;
     }
 
+    /** Lightweight counters for the operations console. */
+    public synchronized Map<String, Object> stats() {
+        int running = 0;
+        for (PkRoom room : roomsByCode.values()) {
+            if (room.phase() == PkRoom.Phase.RUNNING || room.phase() == PkRoom.Phase.COUNTDOWN) {
+                running++;
+            }
+        }
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("rooms", roomsByCode.size());
+        payload.put("running", running);
+        payload.put("players", roomByPlayer.size());
+        return payload;
+    }
+
     public synchronized Optional<Map<String, Object>> roomState(long playerId) {
         PkRoom room = roomByPlayer.get(playerId);
         return room == null ? Optional.empty() : Optional.of(room.toStatePayload());

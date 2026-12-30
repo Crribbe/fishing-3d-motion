@@ -2,6 +2,7 @@ import './styles.css';
 import { HarborScene } from './scene';
 import { ICON, icon, type IconName } from './icons';
 import { audio } from './audio';
+import { PkSocket } from './pkSocket';
 import {
   ControllerBridge,
   controllerUrlFromQuery,
@@ -332,6 +333,25 @@ const state: AppState = {
 };
 
 let socket!: GameSocket;
+
+/** PK arena runs on the dedicated Netty endpoint unless ?pk=legacy is set. */
+const PK_LEGACY = new URLSearchParams(window.location.search).get('pk') === 'legacy';
+const PK_PORT = Number(new URLSearchParams(window.location.search).get('pkPort')) || 9001;
+let pkSocket: PkSocket | null = null;
+
+function connectPkSocket(token: string): void {
+  if (PK_LEGACY) {
+    return;
+  }
+  if (!pkSocket) {
+    pkSocket = new PkSocket(PK_PORT, (frame) => handleServerMessage(frame as Incoming));
+  }
+  pkSocket.connect(token);
+}
+
+function closePkSocket(): void {
+  pkSocket?.close();
+}
 let lastTimePaint = 0;
 let lastSpotsFingerprint = '';
 let lastAsideFingerprint = '';
@@ -909,6 +929,7 @@ async function handleAuthSubmit(event: SubmitEvent): Promise<void> {
     storeToken(result.token);
     byId<HTMLInputElement>('auth-password').value = '';
     socket.connect(result.token);
+    connectPkSocket(result.token);
   } catch (error) {
     errorElement.textContent = error instanceof Error ? error.message : '登录失败，请稍后再试。';
     setAuthBusy(false);
@@ -962,6 +983,7 @@ async function handleLogout(): Promise<void> {
   stopLobbyMusic();
   scene.exitPointerLock();
   socket.disconnect();
+  closePkSocket();
   state.playTimeRunning = false;
   resetToAuth('');
   showToast('已退出登录，海风会记得你。', 'info', 2600);
@@ -1649,6 +1671,9 @@ function openModal(kind: 'shop' | 'anglers' | 'pk'): void {
   if (kind === 'anglers') {
     void refreshAnglers(true);
   }
+  if (kind === 'shop') {
+    void loadRechargePacks();
+  }
 }
 
 function closeModal(): void {
@@ -1838,12 +1863,74 @@ function shopModalHtml(): string {
       </div>
       <div class="slot-tabs" role="tablist" aria-label="装备部位">${slotTabs}</div>
       <div class="shop-grid">${cards}</div>
+      <div class="shop-recharge">
+        <div class="mini-label">COIN PACKS · 沙箱支付</div>
+        <div class="recharge-grid" id="recharge-grid"><span class="recharge-hint">正在读取商品…</span></div>
+      </div>
       <div class="shop-foot">
         <span>${icon('shield')}装备永久使用，不消耗、不损坏。购买后可在「我的钓具」中随时更换。</span>
         <span>垂钓中不能购买或更换装备</span>
       </div>
     </section>
   </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox coin packs (orders API)
+// ---------------------------------------------------------------------------
+
+interface ShopSku {
+  id: string;
+  title: string;
+  priceCents: number;
+  grantCoins: number;
+}
+
+async function loadRechargePacks(): Promise<void> {
+  const grid = document.getElementById('recharge-grid');
+  if (!grid || !state.player) {
+    return;
+  }
+  try {
+    const skus = await api<ShopSku[]>('/api/shop/skus');
+    grid.innerHTML = skus.map((sku) => `
+      <button class="recharge-card" type="button" data-sku="${esc(sku.id)}">
+        <span class="recharge-title">${esc(sku.title)}</span>
+        <span class="recharge-price">¥${(sku.priceCents / 100).toFixed(2)}</span>
+        <span class="recharge-grant">+${formatInt(sku.grantCoins)} 金币</span>
+      </button>`).join('');
+    grid.querySelectorAll<HTMLButtonElement>('[data-sku]').forEach((button) => {
+      button.addEventListener('click', () => { void purchasePack(button.dataset.sku ?? '', button); });
+    });
+  } catch (error) {
+    grid.innerHTML = `<span class="recharge-hint">商品加载失败：${esc(error instanceof Error ? error.message : '未知错误')}</span>`;
+  }
+}
+
+async function purchasePack(skuId: string, button: HTMLButtonElement): Promise<void> {
+  if (!skuId || !state.player) {
+    return;
+  }
+  button.disabled = true;
+  try {
+    const key = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).slice(0, 64);
+    const order = await api<{ id: number }>('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({ skuId, idempotencyKey: key }),
+    });
+    const paid = await api<{ order: { status: string; title: string } }>(`/api/orders/${order.id}/pay`, { method: 'POST' });
+    const skus = await api<ShopSku[]>('/api/shop/skus');
+    const sku = skus.find((candidate) => candidate.id === skuId);
+    if (sku) {
+      state.player.coins += sku.grantCoins;
+    }
+    showToast(`沙箱支付成功：${paid.order.title} 已到账`, 'success', 3600);
+    renderModal();
+    void loadRechargePacks();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '支付失败，请稍后再试。', 'warn');
+    button.disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2766,9 +2853,15 @@ function tickUi(): void {
 // ---------------------------------------------------------------------------
 
 function sendPk(type: string, payload: Record<string, unknown> = {}): void {
-  const sent = socket.send({ type, ...payload });
+  const message = { type, ...payload };
+  const sent = PK_LEGACY ? socket.send(message) : (pkSocket?.send(message) ?? false);
   if (!sent) {
-    showToast('连接断开了，PK 操作没有发送成功。', 'warn');
+    // The Netty channel may still be handshaking; fall back to the game socket so the
+    // demo keeps working instead of dropping the click.
+    if (!PK_LEGACY && socket.send(message)) {
+      return;
+    }
+    showToast('PK 通道还没连上，稍等一下再试。', 'warn');
   }
 }
 
@@ -3074,6 +3167,7 @@ function boot(): void {
     state.token = savedToken;
     showConnectionOverlay('正在回到渔港…');
     socket.connect(savedToken);
+    connectPkSocket(savedToken);
   }
   window.setInterval(tickUi, 100);
   // Let the first frame paint, then fade the loading art away.

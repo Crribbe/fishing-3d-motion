@@ -51,6 +51,30 @@ public class FishingProperties {
     private long pkBiteMinMs = 450;
     private long pkBiteMaxMs = 1100;
 
+    // --- V1.0 Netty PK transport -----------------------------------------
+
+    /** Port of the dedicated Netty endpoint used by the multiplayer PK arena. */
+    private int nettyPort = 9001;
+
+    /** Keep the Netty acceptor off in unit tests that only exercise HTTP/WS. */
+    private boolean nettyEnabled = true;
+
+    public int getNettyPort() {
+        return nettyPort;
+    }
+
+    public void setNettyPort(int nettyPort) {
+        this.nettyPort = nettyPort;
+    }
+
+    public boolean isNettyEnabled() {
+        return nettyEnabled;
+    }
+
+    public void setNettyEnabled(boolean nettyEnabled) {
+        this.nettyEnabled = nettyEnabled;
+    }
+
     public long getTickMs() {
         return tickMs;
     }

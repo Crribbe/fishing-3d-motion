@@ -5171,3 +5171,14 @@ body.is-cinematic .reticle {
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 214, 140, 0.12) inset;
   object-fit: cover;
 }
+
+/* Sandbox coin packs (V1.0 shop) */
+.shop-recharge { margin-top: 18px; }
+.recharge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-top: 10px; }
+.recharge-card { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; border-radius: 12px; border: 1px solid rgba(255, 199, 94, 0.35); background: rgba(255, 199, 94, 0.08); color: #ffe3ac; cursor: pointer; text-align: left; transition: transform 120ms ease, background 120ms ease; }
+.recharge-card:hover { transform: translateY(-2px); background: rgba(255, 199, 94, 0.16); }
+.recharge-card:disabled { opacity: 0.55; cursor: progress; }
+.recharge-title { font-size: 13px; }
+.recharge-price { font-size: 20px; font-weight: 700; color: #ffd98a; }
+.recharge-grant { font-size: 12px; color: #9fd8dd; }
+.recharge-hint { font-size: 12px; color: #7d9aa4; }
