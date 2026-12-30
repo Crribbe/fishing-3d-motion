@@ -16,7 +16,7 @@ export class PkSocket {
   private authenticated = false;
 
   constructor(
-    private readonly port: number,
+    private readonly endpoint: string | number,
     private readonly onFrame: (frame: PkFrame) => void,
     private readonly onStatus: (status: 'connecting' | 'open' | 'reconnecting' | 'closed') => void = () => {},
   ) {}
@@ -72,7 +72,10 @@ export class PkSocket {
     this.clearTimer();
     this.onStatus(this.attempt > 0 ? 'reconnecting' : 'connecting');
     const scheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${scheme}://${window.location.hostname}:${this.port}/ws`);
+    const url = typeof this.endpoint === 'string'
+      ? this.endpoint
+      : `${scheme}://${window.location.hostname}:${this.endpoint}/ws`;
+    const ws = new WebSocket(url);
     this.ws = ws;
     ws.onopen = () => {
       if (this.ws !== ws) {

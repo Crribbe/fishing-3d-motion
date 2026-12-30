@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+
+/** Coarse pointer devices get a lighter renderer and a coarser water mesh. */
+const IS_TOUCH_DEVICE = typeof window !== 'undefined'
+  && ((window.matchMedia?.('(pointer: coarse)').matches ?? false) || 'ontouchstart' in window);
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import {
@@ -400,7 +404,7 @@ export class HarborScene {
       return false;
     }
 
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, IS_TOUCH_DEVICE ? 1.25 : 1.8));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -1005,7 +1009,7 @@ export class HarborScene {
   }
 
   private buildWater(): void {
-    const geometry = new THREE.PlaneGeometry(150, 105, 96, 64);
+    const geometry = new THREE.PlaneGeometry(150, 105, IS_TOUCH_DEVICE ? 48 : 96, IS_TOUCH_DEVICE ? 32 : 64);
     geometry.rotateX(-Math.PI / 2);
     const material = new THREE.ShaderMaterial({
       transparent: true,

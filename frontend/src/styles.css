@@ -5182,3 +5182,20 @@ body.is-cinematic .reticle {
 .recharge-price { font-size: 20px; font-weight: 700; color: #ffd98a; }
 .recharge-grant { font-size: 12px; color: #9fd8dd; }
 .recharge-hint { font-size: 12px; color: #7d9aa4; }
+
+/* Phone / tablet layout: drop the secondary stats and nudge portrait users. */
+@media (max-width: 760px) {
+  .topbar-stats .stat-block:nth-child(2),
+  .topbar-stats .stat-block:nth-child(3) { display: none; }
+  .topbar-brand small { display: none; }
+  .spot-banner { max-width: calc(100vw - 24px); }
+}
+@media (pointer: coarse) and (orientation: portrait) {
+  body::before {
+    content: "横屏体验更佳";
+    position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    padding: 6px 14px; border-radius: 999px; z-index: 9999;
+    background: rgba(8, 33, 43, .86); border: 1px solid rgba(255, 205, 110, .4);
+    color: #ffd98a; font-size: 12px; letter-spacing: .08em; pointer-events: none;
+  }
+}
