@@ -1,0 +1,16 @@
+{
+  "name": "潮汐渔港 · 第一人称远投",
+  "short_name": "潮汐渔港",
+  "description": "第一人称 3D 远投钓鱼游戏：甩竿、上鱼、PK 对战。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#071f2a",
+  "theme_color": "#071f2a",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

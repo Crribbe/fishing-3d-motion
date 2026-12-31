@@ -2,6 +2,7 @@ import './styles.css';
 import { HarborScene } from './scene';
 import { ICON, icon, type IconName } from './icons';
 import { audio } from './audio';
+import { PkSocket } from './pkSocket';
 import {
   ControllerBridge,
   controllerUrlFromQuery,
@@ -40,6 +41,10 @@ const SWING_RECOIL_DURATION_MS = 1600;
 const SWING_SWEET_MIN = 0.9;
 /** The view still follows the mouse while swinging, at a calmer sensitivity. */
 const SWING_LOOK_SENSITIVITY_RATIO = 0.55;
+
+/** Coarse pointer = phone/tablet: skip Pointer Lock and use the touch control scheme. */
+const IS_TOUCH = typeof window !== 'undefined'
+  && ((window.matchMedia?.('(pointer: coarse)').matches ?? false) || 'ontouchstart' in window);
 /** Let the 3D landing fish play before the catch summary covers the scene. */
 const CATCH_PRESENTATION_MS = 1250;
 const AVATAR_COLORS = [
@@ -332,6 +337,43 @@ const state: AppState = {
 };
 
 let socket!: GameSocket;
+
+/** PK arena runs on the dedicated Netty endpoint unless ?pk=legacy is set. */
+const PK_LEGACY = new URLSearchParams(window.location.search).get('pk') === 'legacy';
+/**
+ * Netty PK endpoint. On plain http it is the dedicated 9001 port; behind HTTPS the
+ * same-origin `/pk` reverse proxy keeps the page free of mixed-content blocking.
+ * `?pkUrl=` overrides both for tunnels and custom deployments.
+ */
+const PK_URL = (() => {
+  const override = new URLSearchParams(window.location.search).get('pkUrl');
+  if (override) {
+    return override;
+  }
+  const secure = window.location.protocol === 'https:';
+  // Reverse-proxied deployments (default ports 80/443) mount Netty on /pk.
+  const proxied = window.location.port === '' || window.location.port === '80' || window.location.port === '443';
+  if (secure || proxied) {
+    return `${secure ? 'wss' : 'ws'}://${window.location.host}/pk`;
+  }
+  const port = Number(new URLSearchParams(window.location.search).get('pkPort')) || 9001;
+  return `ws://${window.location.hostname}:${port}/ws`;
+})();
+let pkSocket: PkSocket | null = null;
+
+function connectPkSocket(token: string): void {
+  if (PK_LEGACY) {
+    return;
+  }
+  if (!pkSocket) {
+    pkSocket = new PkSocket(PK_URL, (frame) => handleServerMessage(frame as Incoming));
+  }
+  pkSocket.connect(token);
+}
+
+function closePkSocket(): void {
+  pkSocket?.close();
+}
 let lastTimePaint = 0;
 let lastSpotsFingerprint = '';
 let lastAsideFingerprint = '';
@@ -909,6 +951,7 @@ async function handleAuthSubmit(event: SubmitEvent): Promise<void> {
     storeToken(result.token);
     byId<HTMLInputElement>('auth-password').value = '';
     socket.connect(result.token);
+    connectPkSocket(result.token);
   } catch (error) {
     errorElement.textContent = error instanceof Error ? error.message : '登录失败，请稍后再试。';
     setAuthBusy(false);
@@ -962,6 +1005,7 @@ async function handleLogout(): Promise<void> {
   stopLobbyMusic();
   scene.exitPointerLock();
   socket.disconnect();
+  closePkSocket();
   state.playTimeRunning = false;
   resetToAuth('');
   showToast('已退出登录，海风会记得你。', 'info', 2600);
@@ -1267,6 +1311,10 @@ async function requestLookLock(): Promise<void> {
   if (!state.spotId || state.pointerLocked || state.compatMode || state.modal.kind !== null || state.cinematic) {
     return;
   }
+  if (IS_TOUCH) {
+    enableCompatMode();
+    return;
+  }
   try {
     await scene.requestPointerLock();
   } catch {
@@ -1313,7 +1361,9 @@ function enableCompatMode(): void {
   updateGestureHud();
   updatePointerOverlay();
   updateLiveHints(serverNow());
-  showToast('浏览器未允许锁定鼠标，已启用兼容模式：在水面移动鼠标环顾，按住左键拖动甩竿。', 'warn', 5000);
+  showToast(IS_TOUCH
+    ? '触屏模式：单指拖动水面甩竿 / 收线，双指拖动环顾。'
+    : '浏览器未允许锁定鼠标，已启用兼容模式：在水面移动鼠标环顾，按住左键拖动甩竿。', 'warn', 5000);
 }
 
 function handlePointerLockChange(): void {
@@ -1369,11 +1419,23 @@ function renderSpotAnglers(): void {
     <button class="panel-link spot-anglers-link" type="button" data-action="open-anglers">查看全部渔夫${total > 0 ? ` · ${total} 位` : ''}${icon('arrowRight')}</button>`;
 }
 
+/** Mouse wording becomes touch wording on phones/tablets. */
+function touchHint(text: string): string {
+  if (!IS_TOUCH) {
+    return text;
+  }
+  return text
+    .replaceAll('鼠标左键', '屏幕')
+    .replaceAll('左键', '屏幕')
+    .replaceAll('移动鼠标', '拖动屏幕')
+    .replaceAll('鼠标', '手指');
+}
+
 const HUD_COPY = {
   IDLE: {
     eyebrow: 'FIRST-PERSON ANGLING',
     title: '准备好，甩出今天的第一竿',
-    desc: '按住鼠标左键并挥动鼠标甩竿。幅度越大，甩得越远，越容易遇到稀有鱼。松开左键完成抛投。',
+    desc: touchHint('按住鼠标左键并挥动鼠标甩竿。幅度越大，甩得越远，越容易遇到稀有鱼。松开左键完成抛投。'),
   },
   CASTING: {
     eyebrow: 'LINE IN THE WATER',
@@ -1383,12 +1445,12 @@ const HUD_COPY = {
   BITE: {
     eyebrow: 'BITE!',
     title: '有鱼咬钩了！',
-    desc: '立刻点击鼠标左键提竿，别让它吐钩溜走。',
+    desc: touchHint('立刻点击鼠标左键提竿，别让它吐钩溜走。'),
   },
   FIGHTING: {
     eyebrow: 'FIGHTING THE CURRENT',
     title: '有鱼上钩了',
-    desc: '按住鼠标左键收线，松开泄力，让进度先到 100%，同时别让张力冲顶。',
+    desc: touchHint('按住鼠标左键收线，松开泄力，让进度先到 100%，同时别让张力冲顶。'),
   },
 } as const;
 
@@ -1527,8 +1589,8 @@ function updateLiveHints(now: number): void {
         setText(hint, '挥动手机甩竿 · 甩得越猛落点越远');
       } else {
         setText(hint, state.compatMode
-          ? '兼容模式：WASD 走动 · 按住左键拖动甩出，到顶回收后在绿区松手'
-          : 'WASD 走动选点（Shift 跑）· 按住左键甩出，回摆时在绿色窗口松手');
+          ? touchHint('兼容模式：WASD 走动 · 按住左键拖动甩出，到顶回收后在绿区松手')
+          : touchHint('WASD 走动选点（Shift 跑）· 按住左键甩出，回摆时在绿色窗口松手'));
       }
     }
   } else if (state.phase === 'CASTING') {
@@ -1648,6 +1710,9 @@ function openModal(kind: 'shop' | 'anglers' | 'pk'): void {
   renderModal();
   if (kind === 'anglers') {
     void refreshAnglers(true);
+  }
+  if (kind === 'shop') {
+    void loadRechargePacks();
   }
 }
 
@@ -1838,12 +1903,74 @@ function shopModalHtml(): string {
       </div>
       <div class="slot-tabs" role="tablist" aria-label="装备部位">${slotTabs}</div>
       <div class="shop-grid">${cards}</div>
+      <div class="shop-recharge">
+        <div class="mini-label">COIN PACKS · 沙箱支付</div>
+        <div class="recharge-grid" id="recharge-grid"><span class="recharge-hint">正在读取商品…</span></div>
+      </div>
       <div class="shop-foot">
         <span>${icon('shield')}装备永久使用，不消耗、不损坏。购买后可在「我的钓具」中随时更换。</span>
         <span>垂钓中不能购买或更换装备</span>
       </div>
     </section>
   </div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Sandbox coin packs (orders API)
+// ---------------------------------------------------------------------------
+
+interface ShopSku {
+  id: string;
+  title: string;
+  priceCents: number;
+  grantCoins: number;
+}
+
+async function loadRechargePacks(): Promise<void> {
+  const grid = document.getElementById('recharge-grid');
+  if (!grid || !state.player) {
+    return;
+  }
+  try {
+    const skus = await api<ShopSku[]>('/api/shop/skus');
+    grid.innerHTML = skus.map((sku) => `
+      <button class="recharge-card" type="button" data-sku="${esc(sku.id)}">
+        <span class="recharge-title">${esc(sku.title)}</span>
+        <span class="recharge-price">¥${(sku.priceCents / 100).toFixed(2)}</span>
+        <span class="recharge-grant">+${formatInt(sku.grantCoins)} 金币</span>
+      </button>`).join('');
+    grid.querySelectorAll<HTMLButtonElement>('[data-sku]').forEach((button) => {
+      button.addEventListener('click', () => { void purchasePack(button.dataset.sku ?? '', button); });
+    });
+  } catch (error) {
+    grid.innerHTML = `<span class="recharge-hint">商品加载失败：${esc(error instanceof Error ? error.message : '未知错误')}</span>`;
+  }
+}
+
+async function purchasePack(skuId: string, button: HTMLButtonElement): Promise<void> {
+  if (!skuId || !state.player) {
+    return;
+  }
+  button.disabled = true;
+  try {
+    const key = (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`).slice(0, 64);
+    const order = await api<{ id: number }>('/api/orders', {
+      method: 'POST',
+      body: JSON.stringify({ skuId, idempotencyKey: key }),
+    });
+    const paid = await api<{ order: { status: string; title: string } }>(`/api/orders/${order.id}/pay`, { method: 'POST' });
+    const skus = await api<ShopSku[]>('/api/shop/skus');
+    const sku = skus.find((candidate) => candidate.id === skuId);
+    if (sku) {
+      state.player.coins += sku.grantCoins;
+    }
+    showToast(`沙箱支付成功：${paid.order.title} 已到账`, 'success', 3600);
+    renderModal();
+    void loadRechargePacks();
+  } catch (error) {
+    showToast(error instanceof Error ? error.message : '支付失败，请稍后再试。', 'warn');
+    button.disabled = false;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2425,6 +2552,67 @@ function handleMouseMove(event: MouseEvent): void {
   }
 }
 
+/**
+ * Touch input: single finger drags to swing/reel, two fingers drag to look around.
+ * Mouse input still flows through the PointerEvent wrappers unchanged.
+ */
+const activePointers = new Map<number, { x: number; y: number }>();
+let touchLooking = false;
+
+function handlePointerDown(event: PointerEvent): void {
+  if (event.pointerType === 'touch') {
+    activePointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (activePointers.size >= 2) {
+      // Second finger cancels a pending swing and switches to camera look.
+      touchLooking = true;
+      state.gesture = null;
+      scene.cancelCharge();
+      updateLiveHints(serverNow());
+      event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    handleMouseDown(event as unknown as MouseEvent);
+    return;
+  }
+  handleMouseDown(event as unknown as MouseEvent);
+}
+
+function handlePointerMove(event: PointerEvent): void {
+  if (event.pointerType === 'touch') {
+    const previous = activePointers.get(event.pointerId);
+    if (!previous) {
+      return;
+    }
+    const dx = event.clientX - previous.x;
+    const dy = event.clientY - previous.y;
+    previous.x = event.clientX;
+    previous.y = event.clientY;
+    if (touchLooking || activePointers.size >= 2) {
+      if (dx !== 0 || dy !== 0) {
+        scene.look(dx, dy);
+      }
+      return;
+    }
+    event.preventDefault();
+    if (dx !== 0 || dy !== 0) {
+      handleMouseMove({ movementX: dx, movementY: dy, target: document.body } as unknown as MouseEvent);
+    }
+    return;
+  }
+  handleMouseMove(event as unknown as MouseEvent);
+}
+
+function handlePointerUp(event: PointerEvent): void {
+  if (event.pointerType === 'touch') {
+    activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) {
+      touchLooking = false;
+    }
+  }
+  handleMouseUp(event as unknown as MouseEvent);
+}
+
 function handleMouseDown(event: MouseEvent): void {
   if (event.button !== 0 || state.modal.kind !== null || state.cinematic || !state.spotId) {
     return;
@@ -2725,9 +2913,10 @@ function bindEvents(): void {
     }
   });
   document.addEventListener('click', handleDocumentClick);
-  document.addEventListener('mousedown', handleMouseDown);
-  document.addEventListener('mouseup', handleMouseUp);
-  document.addEventListener('mousemove', handleMouseMove);
+  document.addEventListener('pointerdown', handlePointerDown, { passive: false });
+  document.addEventListener('pointermove', handlePointerMove, { passive: false });
+  document.addEventListener('pointerup', handlePointerUp);
+  document.addEventListener('pointercancel', handlePointerUp);
   document.addEventListener('pointerlockchange', handlePointerLockChange);
   document.addEventListener('pointerlockerror', () => {
     enableCompatMode();
@@ -2766,9 +2955,15 @@ function tickUi(): void {
 // ---------------------------------------------------------------------------
 
 function sendPk(type: string, payload: Record<string, unknown> = {}): void {
-  const sent = socket.send({ type, ...payload });
+  const message = { type, ...payload };
+  const sent = PK_LEGACY ? socket.send(message) : (pkSocket?.send(message) ?? false);
   if (!sent) {
-    showToast('连接断开了，PK 操作没有发送成功。', 'warn');
+    // The Netty channel may still be handshaking; fall back to the game socket so the
+    // demo keeps working instead of dropping the click.
+    if (!PK_LEGACY && socket.send(message)) {
+      return;
+    }
+    showToast('PK 通道还没连上，稍等一下再试。', 'warn');
   }
 }
 
@@ -3012,6 +3207,24 @@ function pkResultModalHtml(): string {
   </div>`;
 }
 
+/**
+ * PWA: register the shell service worker in production builds only. The game still
+ * needs the backend; the cache just makes repeat visits fast and installable.
+ */
+function registerServiceWorker(): void {
+  if (!import.meta.env.PROD || !('serviceWorker' in navigator)) {
+    return;
+  }
+  if (new URLSearchParams(window.location.search).has('nosw')) {
+    return;
+  }
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((error) => {
+      console.info('离线缓存未启用', error);
+    });
+  });
+}
+
 function exposeTestApi(): void {
   const debugApi = {
     getViewAngles: () => scene.getViewAngles(),
@@ -3056,6 +3269,7 @@ function boot(): void {
     document.body.classList.add('no-webgl');
   }
   exposeTestApi();
+  registerServiceWorker();
   socket = new GameSocket({
     onMessage: handleServerMessage,
     onStatus: handleSocketStatus,
@@ -3074,6 +3288,7 @@ function boot(): void {
     state.token = savedToken;
     showConnectionOverlay('正在回到渔港…');
     socket.connect(savedToken);
+    connectPkSocket(savedToken);
   }
   window.setInterval(tickUi, 100);
   // Let the first frame paint, then fade the loading art away.

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>潮汐渔港 · 运营端</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; background: #061820; color: #e8f1f2; }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 24px; background: rgba(9, 34, 45, .92); border-bottom: 1px solid rgba(126, 218, 224, .18); }
+    h1 { font-size: 18px; margin: 0; letter-spacing: .08em; }
+    .hint { font-size: 12px; color: #7d9aa4; }
+    main { padding: 18px 24px 50px; display: grid; gap: 18px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; }
+    .card { background: linear-gradient(160deg, rgba(14, 46, 58, .95), rgba(8, 28, 37, .95)); border: 1px solid rgba(126, 218, 224, .18); border-radius: 14px; padding: 14px 16px; }
+    .card .label { font-size: 12px; color: #8fb9c4; letter-spacing: .05em; }
+    .card .value { font-size: 26px; font-weight: 600; margin-top: 6px; color: #ffd98a; }
+    .card .sub { font-size: 11px; color: #6f8f99; margin-top: 4px; }
+    section { background: rgba(10, 32, 42, .82); border: 1px solid rgba(126, 218, 224, .16); border-radius: 14px; padding: 14px 16px; }
+    h2 { font-size: 13px; margin: 0 0 10px; color: #9fd8dd; letter-spacing: .06em; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(126, 218, 224, .1); }
+    th { color: #8fb9c4; }
+    pre { margin: 0; max-height: 260px; overflow: auto; font-size: 11.5px; line-height: 1.55; color: #a9c7cf; background: rgba(3, 14, 20, .7); padding: 10px; border-radius: 10px; }
+    .ok { color: #7ee0a3; } .bad { color: #ff8f8f; }
+    #gate { max-width: 460px; margin: 12vh auto; text-align: center; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>潮汐渔港 · 运营端</h1>
+  <span class="hint" id="stamp">等待数据…</span>
+</header>
+<main id="app" hidden>
+  <div class="cards">
+    <div class="card"><div class="label">在线玩家</div><div class="value" id="m-online">0</div><div class="sub" id="m-online-sub">游戏 WS / Netty</div></div>
+    <div class="card"><div class="label">Netty 帧</div><div class="value" id="m-frames">0</div><div class="sub" id="m-connects">累计连接 0</div></div>
+    <div class="card"><div class="label">PK 房间</div><div class="value" id="m-rooms">0</div><div class="sub" id="m-rooms-sub">比赛中 0</div></div>
+    <div class="card"><div class="label">今日订单</div><div class="value" id="m-orders">0</div><div class="sub" id="m-orders-sub">金额 ¥0</div></div>
+    <div class="card"><div class="label">今日渔获</div><div class="value" id="m-catches">0</div><div class="sub" id="m-catches-sub">金币 0</div></div>
+    <div class="card"><div class="label">服务状态</div><div class="value" id="m-db">—</div><div class="sub" id="m-service">运行 0 分钟 · 内存 0 MB</div></div>
+  </div>
+  <section>
+    <h2>最近订单</h2>
+    <table>
+      <thead><tr><th>#</th><th>玩家</th><th>商品</th><th>金额</th><th>状态</th><th>时间</th></tr></thead>
+      <tbody id="orders"></tbody>
+    </table>
+  </section>
+  <section>
+    <h2>服务日志（最近 100 行）</h2>
+    <pre id="logs"></pre>
+  </section>
+</main>
+<div id="gate">
+  <p>运营端需要 <b>ADMIN</b> 角色。</p>
+  <p class="hint" id="gateMessage">请先在游戏里登录管理员账号，或设置 FISHING_ADMIN_USERNAME 后重启。</p>
+</div>
+<script>
+  const token = localStorage.getItem('tideharbor.token') || '';
+  const $ = (id) => document.getElementById(id);
+
+  async function api(path) {
+    const response = await fetch(path, { headers: { authorization: `Bearer ${token}` } });
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!response.ok) {
+      throw new Error((data && data.message) || `HTTP ${response.status}`);
+    }
+    return data;
+  }
+
+  function fmtTime(ms) { return ms ? new Date(ms).toLocaleTimeString('zh-CN') : '—'; }
+  function yuan(cents) { return (cents / 100).toFixed(2); }
+
+  async function refresh() {
+    try {
+      const overview = await api('/api/ops/overview');
+      $('app').hidden = false;
+      $('gate').hidden = true;
+      $('m-online').textContent = overview.onlineGameSockets;
+      $('m-online-sub').textContent = `游戏 WS ${overview.onlineGameSockets} · Netty ${overview.nettyOnline}`;
+      $('m-frames').textContent = overview.nettyFrames;
+      $('m-connects').textContent = `累计连接 ${overview.nettyConnects}`;
+      $('m-rooms').textContent = overview.pk.rooms;
+      $('m-rooms-sub').textContent = `比赛中 ${overview.pk.running} · 座位上 ${overview.pk.players}`;
+      $('m-orders').textContent = overview.ordersToday.orders;
+      $('m-orders-sub').textContent = `金额 ¥${yuan(overview.ordersToday.amountCents)}`;
+      $('m-catches').textContent = overview.catchesToday.catches;
+      $('m-catches-sub').textContent = `金币 ${overview.catchesToday.coins}`;
+      $('m-db').innerHTML = overview.service.db === 'up' ? '<span class="ok">正常</span>' : '<span class="bad">异常</span>';
+      $('m-service').textContent = `运行 ${Math.round(overview.service.uptimeSeconds / 60)} 分钟 · 内存 ${overview.service.memoryMb} MB`;
+      $('stamp').textContent = `最近更新 ${new Date().toLocaleTimeString('zh-CN')}`;
+
+      const [orders, logs] = await Promise.all([api('/api/ops/orders?limit=15'), api('/api/ops/logs?lines=100')]);
+      $('orders').innerHTML = orders.map((order) => `
+        <tr><td>${order.id}</td><td>${order.username}</td><td>${order.title}</td>
+        <td>¥${yuan(order.amountCents)}</td><td>${order.status}</td><td>${fmtTime(order.createdAtMs)}</td></tr>`).join('');
+      $('logs').textContent = logs.lines.join('\n');
+    } catch (error) {
+      $('app').hidden = true;
+      $('gate').hidden = false;
+      $('gateMessage').textContent = `无法读取运营指标：${error.message}`;
+    }
+  }
+
+  refresh();
+  setInterval(refresh, 2000);
+</script>
+</body>
+</html>

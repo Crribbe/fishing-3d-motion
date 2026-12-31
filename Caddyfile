@@ -1,0 +1,31 @@
+# 潮汐渔港 · Caddy 反代（自动 HTTPS）
+#
+# 把 tide.example.com 换成你的域名，然后：
+#   caddy run --config Caddyfile
+#
+# 需要放行 80/443；游戏本体监听 127.0.0.1:8080，Netty 监听 127.0.0.1:9001。
+
+tide.example.com {
+    encode gzip zstd
+
+    # Netty PK：浏览器在 https 页面里连 wss://域名/pk
+    handle /pk* {
+        reverse_proxy 127.0.0.1:9001
+    }
+
+    # 单人钓鱼 WebSocket
+    handle /ws* {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    # 页面、静态资源、REST 接口
+    handle {
+        reverse_proxy 127.0.0.1:8080
+    }
+
+    header {
+        Strict-Transport-Security "max-age=31536000"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "strict-origin-when-cross-origin"
+    }
+}

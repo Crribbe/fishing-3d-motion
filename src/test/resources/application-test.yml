@@ -5,6 +5,7 @@ spring:
     password: ${FISHING_TEST_DB_PASSWORD:${FISHING_DB_PASSWORD:fishing_dev_pw}}
 
 fishing:
+  netty-enabled: false
   tick-ms: 15
   bite-min-ms: 30
   bite-max-ms: 60

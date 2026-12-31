@@ -16,9 +16,9 @@
 - **素材与推广**：图片 / 音频 / 音乐 / 3D 模型，发行推广方案与实施记录
 - **全套文档**：需求分析、概要设计、详细设计、测试报告、运营测算
 
-## 游戏原型：潮汐渔港 V0.4
+## 游戏原型：潮汐渔港 V1.0
 
-本分支新增了可运行的第一人称 Web 3D 钓鱼游戏原型 **「潮汐渔港」V0.4**（岸上自由走动选点 + 满幅回收的时机甩竿 + 3D 鱼与上钩动画 + 稀有度镜头挣扎 + 房间码 PK 1v1/2v2 + 异步渔夫名录 + Windows 免安装 EXE）。上面的团队目录结构保持不变，游戏原型位于仓库根目录的 `src/`、`frontend/`、`pom.xml`、`scripts/`、`packaging/` 等路径。
+本分支新增了可运行的第一人称 Web 3D 钓鱼游戏原型 **「潮汐渔港」V1.0**（岸上自由走动选点 + 满幅回收的时机甩竿 + 3D 鱼与上钩动画 + 稀有度镜头挣扎 + **Netty 房间码 PK 1v1/2v2** + 异步渔夫名录 + **管理端 / 运营端 / 沙箱支付** + Windows 免安装 EXE）。上面的团队目录结构保持不变，游戏原型位于仓库根目录的 `src/`、`frontend/`、`pom.xml`、`scripts/`、`packaging/` 等路径。
 
 最快的跑法（需要 JDK 21、Maven、MySQL 8；构建前端还需要 Node 20+ 与 pnpm）：
 
@@ -31,6 +31,8 @@
 - 运行、操作、数值与 Windows EXE 说明：[GAME_GUIDE.md](./GAME_GUIDE.md)
 - 产品方案与验收记录：[GAME_PROPOSAL.md](./GAME_PROPOSAL.md)
 - HTTP / WebSocket 协议：[docs/PROTOCOL.md](./docs/PROTOCOL.md)
+- Netty PK 协议：[docs/PROTOCOL-PK.md](./docs/PROTOCOL-PK.md)
+- 管理端 `/admin.html`（改金币/封禁/道具）、运营端 `/ops.html`（在线数、Netty 帧、房间、订单、日志）：需 ADMIN 角色，启动时设置 `FISHING_ADMIN_USERNAME=你的用户名` 自动提升
 - 3D 素材交接与接入：[docs/ASSET_GUIDE.md](./docs/ASSET_GUIDE.md)
 
 ## 团队成员与分工

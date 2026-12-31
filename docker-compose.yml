@@ -1,0 +1,45 @@
+# 潮汐渔港 · 单机部署（MySQL + 游戏）
+# 用法：
+#   1) 在宿主机构建： mvn -DskipTests package
+#   2) docker compose up -d --build
+#   3) 访问 http://<服务器IP>:8080
+services:
+  db:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-change-me-root}
+      MYSQL_DATABASE: fishing_game
+      MYSQL_USER: fishing_app
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-change-me-app}
+      TZ: Asia/Shanghai
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    volumes:
+      - db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-change-me-root}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      FISHING_DB_URL: jdbc:mysql://db:3306/fishing_game?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC&connectionTimeZone=UTC
+      FISHING_DB_USER: fishing_app
+      FISHING_DB_PASSWORD: ${MYSQL_PASSWORD:-change-me-app}
+      FISHING_ADMIN_USERNAME: ${FISHING_ADMIN_USERNAME:-}
+      TZ: Asia/Shanghai
+    ports:
+      - "8080:8080"
+      - "9001:9001"
+    volumes:
+      - app-logs:/app/logs
+
+volumes:
+  db-data:
+  app-logs:

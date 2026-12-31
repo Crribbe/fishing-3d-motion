@@ -73,6 +73,37 @@ public class GameRepository {
         return count != null && count > 0;
     }
 
+    /** Display name lookup used by the Netty PK handshake. */
+    public java.util.Optional<String> findUsername(long userId) {
+        return jdbc.query("SELECT username FROM users WHERE id = ?",
+                (rs, rowNum) -> rs.getString("username"), userId).stream().findFirst();
+    }
+
+    public Optional<AuthUser> findAuthById(long userId) {
+        return jdbc.query("SELECT id, username, password_hash FROM users WHERE id = ?",
+                (rs, rowNum) -> new AuthUser(rs.getLong("id"), rs.getString("username"), rs.getString("password_hash")),
+                userId).stream().findFirst();
+    }
+
+    public void updatePassword(long userId, String passwordHash, long nowMs) {
+        jdbc.update("UPDATE users SET password_hash = ?, updated_at_ms = ? WHERE id = ?",
+                passwordHash, nowMs, userId);
+    }
+
+    public void updateNickname(long userId, String nickname, long nowMs) {
+        jdbc.update("UPDATE users SET nickname = ?, updated_at_ms = ? WHERE id = ?", nickname, nowMs, userId);
+    }
+
+    public void touchLastLogin(long userId, long nowMs) {
+        jdbc.update("UPDATE users SET last_login_at_ms = ? WHERE id = ?", nowMs, userId);
+    }
+
+    public Optional<String> findNickname(long userId) {
+        List<String> rows = jdbc.query("SELECT nickname FROM users WHERE id = ?",
+                (rs, rowNum) -> rs.getString("nickname"), userId);
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
     @Transactional
     public long createUser(String username, String passwordHash, int starterCoins, long nowMs) {
         KeyHolder keys = new GeneratedKeyHolder();
