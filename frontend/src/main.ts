@@ -350,8 +350,11 @@ const PK_URL = (() => {
   if (override) {
     return override;
   }
-  if (window.location.protocol === 'https:') {
-    return `wss://${window.location.host}/pk`;
+  const secure = window.location.protocol === 'https:';
+  // Reverse-proxied deployments (default ports 80/443) mount Netty on /pk.
+  const proxied = window.location.port === '' || window.location.port === '80' || window.location.port === '443';
+  if (secure || proxied) {
+    return `${secure ? 'wss' : 'ws'}://${window.location.host}/pk`;
   }
   const port = Number(new URLSearchParams(window.location.search).get('pkPort')) || 9001;
   return `ws://${window.location.hostname}:${port}/ws`;
